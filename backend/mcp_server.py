@@ -11,53 +11,89 @@ load_dotenv()
 # Initialize FastMCP server
 mcp = FastMCP("GitHub Dev Card Generator")
 
-# Configure Gemini with the new SDK (supports both env var names)
+# Configure Gemini client safely if needed
 api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
-client = genai.Client(api_key=api_key)
+use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("true", "1")
+gemini_client = None
+try:
+    if api_key and not use_vertex:
+        gemini_client = genai.Client(api_key=api_key)
+    elif use_vertex:
+        gemini_client = genai.Client(
+            vertexai=True,
+            project=os.getenv("GOOGLE_CLOUD_PROJECT"),
+            location=os.getenv("GOOGLE_CLOUD_LOCATION")
+        )
+except Exception:
+    gemini_client = None
 
 @mcp.tool()
 async def scrape_github(username: str) -> dict:
     """
     Calls the GitHub REST API to fetch public profile data.
     """
-    headers = {}
-    token = os.getenv("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"token {token}"
+    username = username.strip().lstrip("@")
+    if not username:
+        return {"error": "Username cannot be empty"}
+
+    headers = {
+        "User-Agent": "GitHub-DevCard-Generator/1.0",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token and not token.startswith("your_"):
+        headers["Authorization"] = f"Bearer {token}"
     
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=15.0) as http_client:
         # Fetch user profile
-        user_resp = await client.get(f"https://api.github.com/users/{username}")
-        if user_resp.status_code != 200:
-            return {"error": f"User not found or API error: {user_resp.status_code}"}
+        user_resp = await http_client.get(f"https://api.github.com/users/{username}")
+        
+        # If token was invalid/expired, retry without authorization
+        if user_resp.status_code == 401 and "Authorization" in headers:
+            headers.pop("Authorization", None)
+            user_resp = await http_client.get(
+                f"https://api.github.com/users/{username}",
+                headers=headers
+            )
+
+        if user_resp.status_code == 404:
+            return {"error": f"GitHub user '{username}' was not found."}
+        elif user_resp.status_code == 403:
+            return {"error": "GitHub API rate limit exceeded. Please configure a valid GITHUB_TOKEN."}
+        elif user_resp.status_code != 200:
+            return {"error": f"GitHub API error: HTTP {user_resp.status_code}"}
+
         user_data = user_resp.json()
         
         # Fetch repos
-        repos_resp = await client.get(f"https://api.github.com/users/{username}/repos?sort=updated&per_page=30")
-        repos_data = repos_resp.json() if repos_resp.status_code == 200 else []
+        repos_resp = await http_client.get(
+            f"https://api.github.com/users/{username}/repos?sort=updated&per_page=30",
+            headers=headers
+        )
+        repos_data = repos_resp.json() if repos_resp.status_code == 200 and isinstance(repos_resp.json(), list) else []
         
         # Process repos
         top_repos = sorted(repos_data, key=lambda r: r.get("stargazers_count", 0), reverse=True)[:6]
         processed_repos = [
             {
-                "name": r["name"],
-                "stars": r["stargazers_count"],
-                "language": r["language"],
-                "description": r["description"]
+                "name": r.get("name", "Untitled"),
+                "stars": r.get("stargazers_count", 0),
+                "language": r.get("language") or "Code",
+                "description": r.get("description") or ""
             } for r in top_repos
         ]
         
         # Aggregate languages
-        languages = [r["language"] for r in repos_data if r["language"]]
+        languages = [r["language"] for r in repos_data if r.get("language")]
         language_counts = Counter(languages).most_common(5)
         
         return {
             "name": user_data.get("name") or username,
-            "bio": user_data.get("bio"),
-            "location": user_data.get("location"),
-            "avatar_url": user_data.get("avatar_url"),
-            "public_repos": user_data.get("public_repos"),
-            "followers": user_data.get("followers"),
+            "bio": user_data.get("bio") or "",
+            "location": user_data.get("location") or "",
+            "avatar_url": user_data.get("avatar_url") or "",
+            "public_repos": user_data.get("public_repos", 0),
+            "followers": user_data.get("followers", 0),
             "top_repos": processed_repos,
             "most_used_languages": [lang for lang, count in language_counts]
         }

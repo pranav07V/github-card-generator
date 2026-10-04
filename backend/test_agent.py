@@ -19,13 +19,16 @@ runner = Runner(
     auto_create_session=True
 )
 
-content = types.Content(role="user", parts=[types.Part.from_text(text="Generate a dev card for pranav07valaboju")])
+content = types.Content(role="user", parts=[types.Part.from_text(text="Generate a dev card for torvalds")])
 
 for event in runner.run(
     user_id="default_user",
     session_id="test_user",
     new_message=content
 ):
-    print("EVENT:", event.type)
-    if event.type == "final_response":
-        print("CONTENT:", event.content)
+    print("EVENT: is_final_response =", event.is_final_response())
+    if event.is_final_response() and event.content and event.content.parts:
+        for part in event.content.parts:
+            if hasattr(part, "text") and part.text:
+                print("CONTENT:", part.text)
+

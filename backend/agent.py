@@ -1,5 +1,9 @@
 import os
 import sys
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from google.genai import types
 from google.adk import Agent
 from google.adk.tools import McpToolset
@@ -21,7 +25,7 @@ mcp_toolset = McpToolset(
 
 github_card_agent = Agent(
     name="github_card_agent",
-    model="gemini-2.0-flash",
+    model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
     generate_content_config=types.GenerateContentConfig(
         http_options=types.HttpOptions(
             retry_options=types.HttpRetryOptions(initial_delay=1, attempts=3),

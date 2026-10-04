@@ -1,6 +1,10 @@
 import os
 import re
+import json
 import logging
+from dotenv import load_dotenv
+
+load_dotenv()
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -79,13 +83,30 @@ async def generate_card(request: GenerateRequest):
                         break
 
         if not final_response:
+            # Check if file was saved anyway
+            card_file = os.path.join(cards_path, f"{username}.html")
+            if os.path.exists(card_file):
+                return GenerateResponse(username=username, card_url=f"/static/cards/{username}.html")
             raise HTTPException(status_code=500, detail="Agent produced no response")
+
+        # Check if agent returned a structured error
+        if "error" in final_response.lower():
+            try:
+                err_data = json.loads(final_response)
+                if isinstance(err_data, dict) and "error" in err_data:
+                    raise HTTPException(status_code=404, detail=err_data["error"])
+            except json.JSONDecodeError:
+                pass
 
         card_url = extract_card_url(final_response)
         if not card_url:
-            log.error(f"Could not extract URL from: {final_response}")
-            raise HTTPException(status_code=500,
-                detail=f"Agent returned unexpected text: {final_response[:200]}")
+            card_file = os.path.join(cards_path, f"{username}.html")
+            if os.path.exists(card_file):
+                card_url = f"/static/cards/{username}.html"
+            else:
+                log.error(f"Could not extract URL from: {final_response}")
+                raise HTTPException(status_code=400,
+                    detail=f"Card generation error: {final_response[:200]}")
 
         return GenerateResponse(username=username, card_url=card_url)
 
@@ -93,7 +114,7 @@ async def generate_card(request: GenerateRequest):
         raise
     except Exception as e:
         log.exception(f"Unexpected error for {username}: {e}")
-        return {"username": username, "error": str(e)}
+        raise HTTPException(status_code=500, detail=f"Generation failed: {str(e)}")
 
 
 @app.get("/card/{username}")

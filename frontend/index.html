@@ -103,12 +103,18 @@
         <div id="result-container">
             <iframe id="card-frame" title="Dev Card Preview"></iframe>
             <div class="action-group">
-                <button class="share-btn" onclick="copyUrl()">
+                <button id="copy-btn" class="share-btn" onclick="copyUrl()">
                     <svg height="16" viewBox="0 0 16 16" width="16" fill="currentColor">
                         <path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/>
                         <path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/>
                     </svg>
-                    Copy Card URL
+                    <span id="copy-text">Copy Card URL</span>
+                </button>
+                <button class="share-btn" onclick="openCard()">
+                    <svg height="16" viewBox="0 0 16 16" width="16" fill="currentColor">
+                        <path d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.5.75a.75.75 0 0 1 .75-.75h3.5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0V4.56l-4.47 4.47a.75.75 0 1 1-1.06-1.06l4.47-4.47H11a.75.75 0 0 1-.75-.75Z"/>
+                    </svg>
+                    Open Card
                 </button>
             </div>
         </div>
@@ -116,55 +122,101 @@
     <script>
         let currentCardUrl = '';
 
+        document.getElementById('username').addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                generateCard();
+            }
+        });
+
         async function generateCard() {
-            const username = document.getElementById('username').value.trim();
+            const input = document.getElementById('username');
+            const username = input.value.trim();
             const errorDiv = document.getElementById('error-msg');
             const loadingDiv = document.getElementById('loading');
             const resultDiv = document.getElementById('result-container');
             const iframe = document.getElementById('card-frame');
+            const btn = document.querySelector('.generate-btn');
 
             if (!username) {
-            showError('Please enter a GitHub username.');
-            return;
+                showError('Please enter a GitHub username.');
+                return;
             }
 
             errorDiv.style.display = 'none';
             resultDiv.style.display = 'none';
             loadingDiv.style.display = 'flex';
+            btn.disabled = true;
+            btn.innerText = 'Generating Card...';
+            btn.style.opacity = '0.7';
 
             try {
-            const response = await fetch('/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username })
-            });
+                const response = await fetch('/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username })
+                });
 
-            const text = await response.text();
-            let data;
-            try {
-                data = JSON.parse(text);
-            } catch {
-                throw new Error(text || 'Server error');
-            }
+                const text = await response.text();
+                let data;
+                try {
+                    data = JSON.parse(text);
+                } catch {
+                    throw new Error(text || 'Server error');
+                }
 
-            if (!response.ok) throw new Error(data.detail || 'Failed to generate card');
-            if (!data.card_url) throw new Error('No card URL returned');
-            currentCardUrl = new URL(data.card_url, window.location.origin).href;
-            iframe.src = 'about:blank';
-            setTimeout(() => { iframe.src = currentCardUrl; }, 100);
+                if (!response.ok) throw new Error(data.detail || 'Failed to generate card');
+                if (!data.card_url) throw new Error('No card URL returned');
+                
+                currentCardUrl = new URL(data.card_url, window.location.origin).href;
+                iframe.src = 'about:blank';
+                setTimeout(() => { iframe.src = currentCardUrl; }, 100);
 
-            loadingDiv.style.display = 'none';
-            resultDiv.style.display = 'block';
+                loadingDiv.style.display = 'none';
+                resultDiv.style.display = 'block';
             } catch (e) {
-            loadingDiv.style.display = 'none';
-            showError(e.message);
+                loadingDiv.style.display = 'none';
+                showError(e.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Generate Card';
+                btn.style.opacity = '1';
             }
-            }
+        }
 
-            function showError(msg) {
+        async function copyUrl() {
+            if (!currentCardUrl) return;
+            const copyText = document.getElementById('copy-text');
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(currentCardUrl);
+                } else {
+                    const textArea = document.createElement('textarea');
+                    textArea.value = currentCardUrl;
+                    document.body.appendChild(textArea);
+                    textArea.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(textArea);
+                }
+                const original = copyText.innerText;
+                copyText.innerText = '✓ Copied!';
+                setTimeout(() => {
+                    copyText.innerText = original;
+                }, 2000);
+            } catch (err) {
+                showError('Failed to copy URL to clipboard.');
+            }
+        }
+
+        function openCard() {
+            if (currentCardUrl) {
+                window.open(currentCardUrl, '_blank');
+            }
+        }
+
+        function showError(msg) {
             const el = document.getElementById('error-msg');
             el.innerText = msg;
             el.style.display = 'block';
-            }
+        }
     </script></body>
 </html>
