@@ -90,7 +90,9 @@ def normalize_username(raw: str) -> str:
     value = str(raw or "").strip()
     url = PROFILE_URL_RE.match(value)
     if url:
-        value = re.split(r"[/?#]", value[url.end():], maxsplit=1)[0]
+        parts = re.split(r"[?#]", value[url.end():], maxsplit=1)[0].split("/")
+        # github.com/orgs/<name>/people and github.com/sponsors/<name> are about <name>.
+        value = parts[1] if parts[0].lower() in ("orgs", "sponsors") and parts[1:] and parts[1] else parts[0]
     value = value.removeprefix("@")
     if not value:
         raise CardError("invalid_username", "Enter a GitHub username.")

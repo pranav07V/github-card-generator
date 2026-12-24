@@ -22,6 +22,9 @@ class Usernames(unittest.TestCase):
             " torvalds ": "torvalds", "@torvalds": "torvalds", "a": "a", "a" * 39: "a" * 39,
             "https://github.com/torvalds": "torvalds", "github.com/torvalds/linux?tab=x": "torvalds",
             "HTTP://WWW.GitHub.com/Torvalds/": "Torvalds", "legacy-": "legacy-", "dev_corp": "dev_corp",
+            "https://github.com/orgs/microsoft/people": "microsoft", "github.com/orgs/microsoft": "microsoft",
+            "https://github.com/ORGS/microsoft?tab=x": "microsoft", "https://github.com/sponsors/torvalds": "torvalds",
+            "https://github.com/orgs": "orgs", "https://github.com/orgs/": "orgs", "orgs": "orgs",
         }.items():
             with self.subTest(raw):
                 self.assertEqual(cards.normalize_username(raw), expected)
