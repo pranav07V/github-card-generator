@@ -54,6 +54,18 @@ class Generate(ApiTestCase):
         self.generate(username="octo")
         self.assertEqual(self.agent.await_count, 1)
 
+    def test_health_shows_whether_the_agent_works(self):
+        self.github_profile()
+
+        def health():
+            return self.client.get("/health").json()
+        self.assertEqual(health(), {"status": "healthy", "agent": "ready"})
+        self.agent.side_effect = RuntimeError("model not found")
+        self.generate(username="octo")
+        self.assertEqual(health(), {"status": "healthy", "agent": "paused"})
+        with mock.patch.object(main.config, "gemini_configured", lambda: False):
+            self.assertEqual(health(), {"status": "healthy", "agent": "off"})
+
     def test_works_without_a_gemini_key(self):
         self.github_profile()
         with mock.patch.object(main.config, "gemini_configured", lambda: False):

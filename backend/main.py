@@ -30,7 +30,9 @@ log = logging.getLogger(__name__)
 
 APP_NAME = "github_card_app"
 USER_ID = "default_user"
-AGENT_TIMEOUT = 60  # seconds
+# Seconds. The card is the same without the agent, so don't keep people waiting, but
+# leave time for its first call, which starts the MCP server (14s seen on a busy PC).
+AGENT_TIMEOUT = 30
 AGENT_COOLDOWN = 300  # after a failure, skip the agent for this long
 TRUSTED_PROXIES = int(os.getenv("TRUSTED_PROXIES") or 0)  # see visitor_id
 VISITOR_WINDOW = 3600  # seconds
@@ -250,7 +252,11 @@ async def get_card(request: Request, username: str, theme: str = "auto"):
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy"}
+    if not config.gemini_configured():
+        agent = "off"
+    else:
+        agent = "paused" if time.monotonic() < _agent_paused_until else "ready"
+    return {"status": "healthy", "agent": agent}  # cards are made either way
 
 
 # In Docker the frontend is a separate nginx container. When running from the

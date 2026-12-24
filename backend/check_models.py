@@ -1,4 +1,4 @@
-"""Check that the Gemini API key works and the configured model is available."""
+"""Check that the Gemini API key works and the configured model answers."""
 import os
 import sys
 
@@ -29,7 +29,13 @@ def main() -> int:
         for name in names:
             print(f"  {name}")
         return 1
-    print(f"The agent's model '{wanted}' is available.")
+    try:
+        # Being listed is not enough: a retired model can be listed and still refuse to answer.
+        client.models.generate_content(model=wanted, contents="Reply with OK.")
+    except Exception as e:
+        print(f"The agent's model '{wanted}' is listed but did not answer: {e}")
+        return 1
+    print(f"The agent's model '{wanted}' answered.")
     return 0
 
 
