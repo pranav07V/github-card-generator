@@ -5,18 +5,20 @@ import os
 import time
 import uuid
 from contextlib import aclosing, asynccontextmanager
+from html import escape
 
 import config  # must run first: loads .env and sets up TLS
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from google.adk import Runner
 from google.adk.memory import InMemoryMemoryService
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import cards
 from agent import github_card_agent
@@ -60,9 +62,40 @@ runner = Runner(app_name=APP_NAME, agent=github_card_agent,
 _agent_paused_until = 0.0
 
 
+async def rebuild_card(username: str, theme: str | None) -> Response | None:
+    """Make a missing card again. Returns None, or a page saying why it could not be done.
+
+    Cards are saved on this server's own disk, so a restart, a redeploy or another
+    instance may not have a card that someone has already shared.
+    """
+    try:
+        await cards.create_card(username, theme)
+        return None
+    except cards.CardError as exc:
+        status, message = STATUS_CODES.get(exc.code, 502), exc.message
+    except Exception:
+        log.exception("Unexpected error while rebuilding a card")
+        status, message = 500, "This card couldn't be loaded. Try again."
+    return HTMLResponse(
+        '<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Card unavailable</title>'
+        f'<p style="font: 18px/1.5 system-ui, sans-serif; margin: 20vh auto; max-width: 30em; padding: 0 20px">{escape(message)}</p>',
+        status_code=status, headers=CARD_HEADERS)
+
+
 class CardFiles(StaticFiles):
     async def get_response(self, path, scope):
-        response = await super().get_response(path, scope)
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            folder, filename = os.path.split(path)
+            card = cards.parse_card_filename(filename) if folder == "cards" else None
+            if exc.status_code != 404 or not card:
+                raise
+            problem = await rebuild_card(*card)
+            if problem:
+                return problem
+            response = await super().get_response(path, scope)
         response.headers.update(CARD_HEADERS)
         return response
 
@@ -158,13 +191,15 @@ async def generate_card(request: GenerateRequest):
 
 
 @app.get("/card/{username}")
-def get_card(username: str, theme: str = "auto"):
+async def get_card(username: str, theme: str = "auto"):
     try:
         path = os.path.join(cards.CARDS_DIR, cards.card_filename(username, theme))
     except cards.CardError:
-        path = ""
-    if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Card not found")
+    if not os.path.isfile(path):
+        problem = await rebuild_card(username, theme)
+        if problem:
+            return problem
     return FileResponse(path, headers=CARD_HEADERS)
 
 

@@ -1,10 +1,13 @@
 """Offline tests for the HTTP API and how it falls back when the agent fails."""
 import asyncio
 import json
+import os
 import re
 import unittest
 from unittest import mock
 
+import httpx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import cards
@@ -96,10 +99,43 @@ class ToolResults(unittest.TestCase):
 
 class Files(ApiTestCase):
     def test_get_card(self):
+        self.github(lambda r: httpx.Response(404))
         cards.save_card_html("octo", "hello")
         self.assertIn("hello", self.client.get("/card/OCTO").text)
         for path in ("/card/nobody", "/card/octo?theme=designer", "/card/octo?theme=bad", "/card/..%5C..%5Cmain", "/card/..%2F..%2Fmain"):
             self.assertEqual(self.client.get(path).status_code, 404, path)
+
+    def static_files(self):
+        """The /static mount, pointed at the throwaway cards folder."""
+        cards.CARDS_DIR = os.path.join(self.cards_dir, "cards")
+        app = FastAPI()
+        app.mount("/static", main.CardFiles(directory=self.cards_dir))
+        return TestClient(app)
+
+    def test_shared_link_survives_losing_the_saved_file(self):
+        self.github_profile()
+        for url, theme in (("/static/cards/octo.html", "builder"), ("/static/cards/octo.designer.html", "designer")):
+            with self.subTest(url):
+                response = self.static_files().get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Octo Cat", response.text)
+                self.assertIn(cards.THEMES[theme]["accent"], response.text)
+                self.assertEqual(response.headers["content-security-policy"], cards.CARD_CSP)
+        self.assertIn("Octo Cat", self.client.get("/card/octo?theme=hacker").text)
+
+    def test_link_that_cannot_be_rebuilt_explains_why(self):
+        self.github(lambda r: httpx.Response(404))
+        response = self.static_files().get("/static/cards/ghost.html")
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("No GitHub user named", response.text)
+
+    def test_only_card_names_are_rebuilt(self):
+        self.github_profile()
+        for url in ("cards/octo.txt", "cards/octo.auto.html", "cards/octo.nope.html", "cards/a.b.c.html", "other/octo.html"):
+            with self.subTest(url):
+                self.assertEqual(self.static_files().get(f"/static/{url}").status_code, 404)
+        self.assertEqual(self.requests, [])
 
     def test_cards_cannot_run_scripts_or_go_stale(self):
         cards.save_card_html("octo", "hello")

@@ -116,6 +116,16 @@ def card_filename(username: str, theme: str | None = None) -> str:
     return f"{stem}.{theme}.html" if theme else f"{stem}.html"
 
 
+def parse_card_filename(filename: str) -> tuple[str, str | None] | None:
+    """Undo card_filename. None if card_filename could not have produced this name."""
+    stem, _, theme = filename.removesuffix(".html").partition(".")
+    username = stem.removesuffix("~")
+    try:
+        return (username, theme or None) if card_filename(username, theme) == filename else None
+    except CardError:
+        return None
+
+
 def card_url(username: str, theme: str | None = None) -> str:
     return f"/static/cards/{card_filename(username, theme)}"
 
