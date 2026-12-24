@@ -1,6 +1,7 @@
 'use strict';
 
 const REQUEST_TIMEOUT_MS = 150000;
+const PREVIEW_TIMEOUT_MS = 60000;
 const $ = (id) => document.getElementById(id);
 
 const form = $('card-form');
@@ -90,11 +91,8 @@ async function showCard({ card_url: path, username }) {
     // A regenerated card keeps its URL, so force the preview to reload it.
     const previewUrl = new URL(url);
     previewUrl.searchParams.set('v', Date.now());
-    await new Promise((resolve) => {
-        frame.addEventListener('load', resolve, { once: true });
-        frame.src = previewUrl.href;
-    });
-    if (!cardElement()) {
+    await loadPreview(previewUrl.href);
+    if (!previewIsReady(previewUrl.href) || !cardElement()) {
         hasCard = false;
         throw new Error("The card was created but couldn't be loaded. Try again.");
     }
@@ -112,6 +110,30 @@ async function showCard({ card_url: path, username }) {
     $('download-link').download = `${username}-dev-card.html`;
     resetCopyButton();
     statusMsg.textContent = `Card ready for ${username}.`;
+}
+
+/**
+ * Resolves once the card can be shown. The load event also waits for the profile photo,
+ * which can take very long on networks that block it, so don't rely on that alone.
+ */
+async function loadPreview(href) {
+    let finished = false;
+    frame.addEventListener('load', () => { finished = true; }, { once: true });
+    frame.src = href;
+    const giveUpAt = Date.now() + PREVIEW_TIMEOUT_MS;
+    while (!finished && !previewIsReady(href) && Date.now() < giveUpAt) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+}
+
+/** True when this exact card, not the previous one, has been read in full. */
+function previewIsReady(href) {
+    try {
+        const page = frame.contentDocument;
+        return page?.URL === href && page.readyState !== 'loading';
+    } catch {
+        return false; // the browser showed its own error page
+    }
 }
 
 function cardElement() {
