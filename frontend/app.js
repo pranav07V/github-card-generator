@@ -15,6 +15,7 @@ const copyBtn = $('copy-btn');
 let busy = false;
 let hasCard = false;
 let cardUrl = '';
+let shown = {}; // what the card on screen was made from
 let copyTimer;
 
 form.addEventListener('submit', (event) => {
@@ -30,7 +31,8 @@ document.querySelectorAll('[data-example]').forEach((example) => {
     });
 });
 
-input.addEventListener('input', clearError);
+input.addEventListener('input', () => { clearError(); updateStatus(); });
+form.addEventListener('change', updateStatus);
 copyBtn.addEventListener('click', copyLink);
 window.addEventListener('resize', fitFrame);
 
@@ -45,16 +47,31 @@ async function generateCard() {
         return;
     }
 
+    const theme = form.elements.theme.value;
     setBusy(true);
     try {
-        const data = await requestCard(username, form.elements.theme.value);
+        const data = await requestCard(username, theme);
         await showCard(data);
+        shown = { username: data.username, typed: username, theme };
     } catch (error) {
         showError(error.message);
         statusMsg.textContent = '';
     } finally {
         setBusy(false);
+        updateStatus();
     }
+}
+
+/** Say whose card is on screen, and when it no longer matches the form or a request failed. */
+function updateStatus() {
+    if (busy || !hasCard) return;
+    const outdated = !errorMsg.hidden || input.value.trim() !== shown.typed || form.elements.theme.value !== shown.theme;
+    const theme = form.querySelector(`[name="theme"][value="${shown.theme}"]`).parentElement.textContent.trim();
+    const text = outdated
+        ? `Still showing ${shown.username} with the ${theme} theme. Press Generate card to update it.`
+        : `Card ready for ${shown.username}.`;
+    frame.classList.toggle('outdated', outdated);
+    if (statusMsg.textContent !== text) statusMsg.textContent = text; // don't make screen readers repeat it
 }
 
 async function requestCard(username, theme) {
@@ -109,7 +126,6 @@ async function showCard({ card_url: path, username }) {
     $('download-link').href = cardUrl;
     $('download-link').download = `${username}-dev-card.html`;
     resetCopyButton();
-    statusMsg.textContent = `Card ready for ${username}.`;
 }
 
 /**
