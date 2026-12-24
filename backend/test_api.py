@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 
 import cards
 import main
-from test_support import CardTestCase
+from test_support import CardTestCase, repo, user
+
+REAL_LIMIT = main.VISITOR_LIMIT
 
 
 class ApiTestCase(CardTestCase):
@@ -100,10 +102,12 @@ class Generate(ApiTestCase):
 class VisitorLimit(ApiTestCase):
     def setUp(self):
         super().setUp()
-        self.github_profile()
         self.patch(mock.patch.dict(main._visits, clear=True))
-        self.patch(mock.patch.object(main, "VISITOR_LIMIT", 2))
-        self.patch(mock.patch.object(main, "VISITOR_LIMIT_WITH_TOKEN", 4))
+        self.patch(mock.patch.object(main, "TRUSTED_PROXIES", 0))
+        # Each card here costs one GitHub request... and room for a full one must be left.
+        self.github_profile(user(public_repos=0), [])
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT", cards.MAX_REQUESTS_PER_PROFILE + 1))
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT_WITH_TOKEN", cards.MAX_REQUESTS_PER_PROFILE + 3))
 
     def visit(self, address, forwarded=None, username="octo"):
         client = TestClient(main.app, client=(address, 1))
@@ -124,6 +128,31 @@ class VisitorLimit(ApiTestCase):
         with mock.patch.object(main.time, "monotonic", return_value=time.monotonic() + 3601):
             self.assertEqual(self.visit("8.8.8.8").status_code, 200)
 
+    def test_big_accounts_cannot_use_up_the_allowance_either(self):
+        self.github_profile(user(public_repos=600), [repo(name=f"r{i}") for i in range(500)])
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT", REAL_LIMIT))
+        codes = [self.visit("8.8.8.8", username=f"big{i}").status_code for i in range(12)]
+        self.assertIn(429, codes)
+        self.assertLessEqual(len(self.requests), 50)
+
+    def test_twenty_ordinary_cards_are_allowed(self):
+        self.github_profile()
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT", REAL_LIMIT))
+        codes = [self.visit("8.8.8.8", username=f"user{i}").status_code for i in range(21)]
+        self.assertEqual(codes, [200] * 20 + [429])
+
+    def test_cost_reported_by_the_agent_counts(self):
+        self.agent.return_value = {"username": "Octo", "card_url": "/static/cards/octo.html", "theme": "builder",
+                                   "github_requests": 7}
+        self.assertEqual(self.statuses(2, "8.8.8.8"), [200, 429])
+        self.assertNotIn("github_requests", self.visit("8.8.4.4").json())
+
+    def test_old_visitors_are_forgotten(self):
+        self.visit("8.8.8.8")
+        with mock.patch.object(main.time, "monotonic", return_value=time.monotonic() + 3601):
+            self.visit("8.8.4.4")
+        self.assertEqual(list(main._visits), ["8.8.4.4"])
+
     def test_typing_mistakes_are_free(self):
         self.assertEqual({self.visit("8.8.8.8", username="not valid").status_code for _ in range(5)}, {400})
         self.assertEqual(self.visit("8.8.8.8").status_code, 200)
@@ -141,6 +170,14 @@ class VisitorLimit(ApiTestCase):
             self.assertEqual(self.visit("172.18.0.3", "8.8.4.4").status_code, 200)
         with mock.patch.object(main, "TRUSTED_PROXIES", 3):
             self.assertEqual(self.visit("169.254.1.1", "8.8.8.8, 169.254.1.1, 34.1.1.1").status_code, 429)
+
+    def test_a_missing_header_does_not_lift_the_limit(self):
+        with mock.patch.object(main, "TRUSTED_PROXIES", 1):
+            self.assertEqual(self.statuses(3, "8.8.8.8"), [200, 200, 429])
+
+    def test_ipv4_written_as_ipv6_is_still_one_visitor_each(self):
+        self.assertEqual(self.statuses(3, "::ffff:8.8.8.8"), [200, 200, 429])
+        self.assertEqual(self.visit("::ffff:8.8.4.4").status_code, 200)
 
     def test_one_ipv6_household_is_one_visitor(self):
         codes = [self.visit(f"2001:4860:4860::{i}").status_code for i in (1, 2, 3)]
@@ -191,6 +228,11 @@ class Files(ApiTestCase):
                 self.assertIn(cards.THEMES[theme]["accent"], response.text)
                 self.assertEqual(response.headers["content-security-policy"], cards.CARD_CSP)
         self.assertIn("Octo Cat", self.client.get("/card/octo?theme=hacker").text)
+
+    def test_link_checkers_get_an_answer_for_a_lost_card(self):
+        self.github_profile()
+        response = self.static_files().head("/static/cards/octo.html")
+        self.assertEqual((response.status_code, response.text), (200, ""))
 
     def test_link_that_cannot_be_rebuilt_explains_why(self):
         self.github(lambda r: httpx.Response(404))

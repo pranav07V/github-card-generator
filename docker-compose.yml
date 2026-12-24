@@ -2,12 +2,12 @@ services:
   backend:
     build: ./backend
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # this computer only; visitors must come through nginx
     env_file:
       - ./backend/.env
     environment:
       PORT: "8080" # the port mapping and nginx rely on this
-      TRUSTED_PROXIES: "1" # nginx, so the per-visitor limit sees real addresses
+      TRUSTED_PROXIES: "1" # nginx; add 1 here for each proxy or CDN you put in front of it
     volumes:
       - ./backend/static:/app/static
     healthcheck:

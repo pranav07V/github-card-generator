@@ -176,6 +176,39 @@ class SharedAllowance(CardTestCase):
         await asyncio.gather(*(cards.create_card("octo") for _ in range(8)))
         self.assertEqual(len(self.requests), 2)
 
+    async def test_people_waiting_for_the_same_name_fail_together(self):
+        async def stall(request):
+            await asyncio.sleep(0.05)
+            raise httpx.ReadTimeout("slow")
+        self.github(stall)
+        results = await asyncio.gather(*(cards.create_card("octo") for _ in range(8)), return_exceptions=True)
+        self.assertEqual({type(r) for r in results}, {cards.CardError})
+        self.assertEqual(len(self.requests), 1)  # not one after another
+
+    async def test_one_person_giving_up_does_not_stop_the_others(self):
+        async def slow(request):
+            await asyncio.sleep(0.1)
+            return httpx.Response(200, json=[] if request.url.path.endswith("/repos") else user())
+        self.github(slow)
+        first, second = (asyncio.create_task(cards.create_card("octo")) for _ in range(2))
+        await asyncio.sleep(0.05)
+        first.cancel()
+        self.assertEqual((await second)["username"], "Octo")
+
+    async def test_links_to_missing_accounts_do_not_keep_asking_github(self):
+        self.github(lambda r: httpx.Response(404))
+        for _ in range(5):
+            with self.assertRaises(cards.CardError) as caught:
+                await cards.create_card("ghost")
+            self.assertEqual(caught.exception.code, "not_found")
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_result_says_what_it_cost(self):
+        self.github_profile(user(public_repos=501), [repo(name=f"r{i}") for i in range(501)])
+        costs = [(await cards.create_card("octo", theme))["github_requests"] for theme in (None, "hacker")]
+        self.assertEqual(costs, [cards.MAX_REQUESTS_PER_PROFILE, 0])
+        self.assertEqual(len(self.requests), cards.MAX_REQUESTS_PER_PROFILE)
+
     async def test_old_profiles_are_fetched_again(self):
         self.github_profile()
         with mock.patch.object(cards, "PROFILE_TTL", 0):
@@ -297,7 +330,8 @@ class Tools(CardTestCase):
     async def test_create_dev_card(self):
         self.github_profile()
         self.assertEqual(await mcp_server.create_dev_card("octo", "designer"),
-                         {"username": "Octo", "card_url": "/static/cards/octo.designer.html", "theme": "designer"})
+                         {"username": "Octo", "card_url": "/static/cards/octo.designer.html", "theme": "designer",
+                          "github_requests": 2})
         self.github(lambda r: httpx.Response(404))
         self.assertEqual((await mcp_server.create_dev_card("ghost"))["code"], "not_found")
 

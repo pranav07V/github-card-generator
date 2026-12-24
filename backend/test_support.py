@@ -29,6 +29,7 @@ class CardTestCase(unittest.IsolatedAsyncioTestCase):
         self.patch(mock.patch.object(cards, "CARDS_DIR", folder.name))
         self.patch(mock.patch.dict("os.environ", {"GITHUB_TOKEN": ""}))
         self.patch(mock.patch.dict(cards._profiles, clear=True))
+        self.patch(mock.patch.dict(cards._lookups, clear=True))
         self.requests = []
 
     def patch(self, patcher):

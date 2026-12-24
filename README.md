@@ -39,12 +39,14 @@ Saved cards are kept in `backend/static/cards`.
 
 - **`GITHUB_TOKEN`**: set it on the backend. Without it all visitors share 60 GitHub
   requests an hour, about 30 cards.
-- **`TRUSTED_PROXIES`**: needed for the limit on cards per visitor (20 an hour, or 100 with
-  a token). It is how many addresses your proxies add to the end of `X-Forwarded-For`,
-  counting the visitor's own. Docker compose sets it to 1. While it is unset behind a
-  proxy, visitors are not limited. If it is too low, they are all limited together. With
-  this project's nginx and backend both on Cloud Run it should be 3, but that is untested:
-  look at a real header first.
+- **`TRUSTED_PROXIES`**: needed for the limit per visitor, about 20 ordinary cards an hour, or
+  120 with a token. It is how many addresses your proxies add to the end of
+  `X-Forwarded-For`, counting the visitor's own. Docker compose sets it to 1; change it in
+  `docker-compose.yml`, not in `backend/.env`. Too low, and visitors can all be limited
+  together. With this project's nginx and backend both on Cloud Run it should be 3, but
+  that is untested: look at a real header first.
+- **Keep the backend private**: visitors should only reach it through the proxy. Anyone who
+  can call it directly can fake their address and avoid the limit.
 - **Saved cards**: Cloud Run empties the disk whenever an instance stops. A shared link then
   makes the card again from the person's current profile. To keep the original cards,
   mount a storage bucket at `/app/static`.

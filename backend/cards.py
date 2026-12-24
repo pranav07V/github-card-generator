@@ -12,7 +12,6 @@ import time
 import uuid
 from collections import Counter
 from html import escape
-from weakref import WeakValueDictionary
 
 import httpx
 
@@ -25,6 +24,7 @@ GITHUB_API = "https://api.github.com"
 REPOS_PER_PAGE = 100
 MAX_REPO_PAGES = 5
 TOP_REPOS = 6
+MAX_REQUESTS_PER_PROFILE = 1 + MAX_REPO_PAGES + 1  # the user, their repos, one search
 PROFILE_TTL = 600  # seconds to reuse a profile, so repeat cards cost no GitHub requests
 MAX_PROFILES = 500
 
@@ -268,28 +268,46 @@ async def fetch_profile(raw_username: str) -> dict:
                 "description": _text(r.get("description")),
             } for r in top
         ],
+        "github_requests": 1 + pages + (not all_listed),
         "top_repos_complete": bool(all_listed or searched),
         "most_used_languages": [lang for lang, _ in languages],
     }
 
 
-_profiles: dict[str, tuple[float, dict]] = {}  # lower-case username -> (fetched at, profile), oldest first
-_profile_locks = WeakValueDictionary()
+# lower-case username -> (when, profile or a "not found" error), oldest first
+_profiles: dict[str, tuple[float, dict | CardError]] = {}
+_lookups: dict[str, asyncio.Task] = {}  # lookups still running, so nobody asks twice at the same moment
 
 
-async def recent_profile(username: str) -> dict:
-    """fetch_profile, but reuse a recent answer and never ask twice at the same moment."""
+async def _look_up(key: str, username: str) -> dict | CardError:
+    try:
+        outcome = await fetch_profile(username)
+    except CardError as exc:
+        if exc.code != "not_found":  # other failures may be over in a moment
+            raise
+        outcome = exc
+    _profiles.pop(key, None)
+    _profiles[key] = (time.monotonic(), outcome)
+    while len(_profiles) > MAX_PROFILES:
+        del _profiles[next(iter(_profiles))]
+    return outcome
+
+
+async def recent_profile(username: str) -> tuple[dict, int]:
+    """Return the profile, reusing a recent one, and how many GitHub requests this call caused."""
     key = username.lower()
-    lock = _profile_locks.setdefault(key, asyncio.Lock())
-    async with lock:
-        fetched_at, data = _profiles.get(key, (0.0, None))
-        if data is None or time.monotonic() - fetched_at >= PROFILE_TTL:
-            data = await fetch_profile(username)
-            _profiles.pop(key, None)
-            _profiles[key] = (time.monotonic(), data)
-            while len(_profiles) > MAX_PROFILES:
-                del _profiles[next(iter(_profiles))]
-        return data
+    looked_up_at, outcome = _profiles.get(key, (0.0, None))
+    started = False
+    if outcome is None or time.monotonic() - looked_up_at >= PROFILE_TTL:
+        if key not in _lookups:
+            started = True
+            _lookups[key] = asyncio.create_task(_look_up(key, username))
+            _lookups[key].add_done_callback(lambda _: _lookups.pop(key, None))
+        # Shielded: one person giving up must not cancel it for the others.
+        outcome = await asyncio.shield(_lookups[key])
+    if isinstance(outcome, CardError):
+        raise CardError(outcome.code, outcome.message)
+    return outcome, outcome["github_requests"] if started else 0
 
 
 # --- Analyze ---------------------------------------------------------------
@@ -460,9 +478,10 @@ async def create_card(raw_username: str, theme: str | None = None) -> dict:
     """Run the whole pipeline and describe the saved card."""
     username = normalize_username(raw_username)
     theme = normalize_theme(theme)
-    data = await recent_profile(username)
+    data, github_requests = await recent_profile(username)
     analysis = analyze(data)
     if theme:
         analysis["card_theme"] = theme
     url = save_card_html(username, render_card(username, data, analysis), theme)
-    return {"username": data["login"], "card_url": url, "theme": analysis["card_theme"]}
+    return {"username": data["login"], "card_url": url, "theme": analysis["card_theme"],
+            "github_requests": github_requests}
