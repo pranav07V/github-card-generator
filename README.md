@@ -16,6 +16,8 @@ optional: without a Gemini key, cards are made without the AI agent.
 
 Start it with `backend/.venv/Scripts/python backend/main.py` on Windows or
 `backend/.venv/bin/python backend/main.py` elsewhere, then open http://localhost:8080.
+Only this computer can open it. To try it from a phone on the same Wi-Fi, set `HOST=0.0.0.0`
+in `backend/.env`; anyone on that network can then use it, and your Gemini quota.
 
 If uv reports `UnknownIssuer`, your antivirus or company network is scanning HTTPS.
 Add `--system-certs` to the uv command.

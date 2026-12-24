@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import runpy
 import time
 import unittest
 from unittest import mock
@@ -197,6 +198,17 @@ class VisitorLimit(ApiTestCase):
         codes = [client.get(f"/card/user{i}").status_code for i in range(3)]
         self.assertEqual(codes, [200, 200, 429])
         self.assertEqual({client.get("/card/user0").status_code for _ in range(5)}, {200})
+
+
+class Startup(unittest.TestCase):
+    def test_local_run_is_only_open_to_this_computer(self):
+        for host, expected in ((None, "127.0.0.1"), ("", "127.0.0.1"), ("0.0.0.0", "0.0.0.0")):
+            with self.subTest(host), mock.patch.dict("os.environ"), mock.patch("uvicorn.run") as run:
+                os.environ.pop("HOST", None)
+                if host is not None:
+                    os.environ["HOST"] = host
+                runpy.run_path(main.__file__, run_name="__main__")
+                self.assertEqual(run.call_args.kwargs["host"], expected)
 
 
 class ToolResults(unittest.TestCase):
