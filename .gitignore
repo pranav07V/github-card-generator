@@ -2,3 +2,5 @@
 .venv/
 __pycache__/
 backend/static/cards/*
+# Exported Cloud Run description: holds account details
+/service_config.json
