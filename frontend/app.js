@@ -36,7 +36,26 @@ form.addEventListener('change', updateStatus);
 copyBtn.addEventListener('click', copyLink);
 window.addEventListener('resize', fitFrame);
 
-async function generateCard() {
+restoreCard();
+
+/** After a refresh, show the card named in the address again. */
+function restoreCard() {
+    const address = new URLSearchParams(window.location.search);
+    const username = address.get('user');
+    if (!username) return;
+    const themes = [...form.elements.theme];
+    (themes.find((option) => option.value === address.get('theme')) ?? themes[0]).checked = true;
+    input.value = username;
+    // Opens the saved card, so nothing is generated and Gemini is not asked.
+    makeCard(async (name, theme) => ({ username: name, card_url: `/card/${encodeURIComponent(name)}?theme=${theme}` }));
+}
+
+function generateCard() {
+    return makeCard(requestCard);
+}
+
+/** getCard(username, theme) resolves to { username, card_url }. */
+async function makeCard(getCard) {
     if (busy) return;
     clearError();
 
@@ -50,9 +69,10 @@ async function generateCard() {
     const theme = form.elements.theme.value;
     setBusy(true);
     try {
-        const data = await requestCard(username, theme);
+        const data = await getCard(username, theme);
         await showCard(data);
         shown = { username: data.username, typed: username, theme };
+        window.history.replaceState(null, '', `?${new URLSearchParams({ user: data.username, theme })}`);
     } catch (error) {
         showError(error.message);
         statusMsg.textContent = '';
@@ -111,7 +131,7 @@ async function showCard({ card_url: path, username }) {
     await loadPreview(previewUrl.href);
     if (!previewIsReady(previewUrl.href) || !cardElement()) {
         hasCard = false;
-        throw new Error("The card was created but couldn't be loaded. Try again.");
+        throw new Error("The card couldn't be loaded. Try again.");
     }
 
     // In the preview, show the card itself without the backdrop its own page has.
