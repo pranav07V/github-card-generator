@@ -75,11 +75,20 @@ class Generate(ApiTestCase):
         self.agent.assert_not_awaited()
 
     def test_error_statuses(self):
-        for code, status in {"not_found": 404, "rate_limited": 429, "upstream": 502}.items():
+        for code, status in {"rate_limited": 429, "upstream": 502}.items():
             with self.subTest(code):
                 self.agent.return_value = {"error": "message", "code": code}
                 response = self.generate(username="octo")
                 self.assertEqual((response.status_code, response.json()["detail"]), (status, "message"))
+
+    def test_not_found_from_the_agent_is_checked_directly(self):
+        """The model may have changed the name, so its "not found" can be about someone else."""
+        self.agent.return_value = {"error": "No GitHub user named “octoo” was found.", "code": "not_found"}
+        self.github_profile()
+        self.assertEqual(self.generate(username="octo").json()["card_url"], "/static/cards/octo.html")
+        self.github(lambda r: httpx.Response(404))
+        response = self.generate(username="ghost")
+        self.assertEqual((response.status_code, response.json()["detail"]), (404, "No GitHub user named “ghost” was found."))
 
     def test_bad_requests(self):
         for body, status in [({"username": "  "}, 400), ({"username": "../x"}, 400), ({"username": "x", "theme": "nope"}, 400),

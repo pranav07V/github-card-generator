@@ -239,8 +239,8 @@ async def agent_card(username: str, theme: str) -> dict | None:
     if result and "card_url" in result and result["card_url"] != cards.card_url(username, theme):
         log.warning("Agent created %s when asked for %s", result["card_url"], username)
         return None
-    if result and result.get("code") in ("invalid_username", "invalid_theme"):
-        return None  # the request was already validated, so the model garbled it
+    if result and result.get("code") in ("invalid_username", "invalid_theme", "not_found"):
+        return None  # the model may have garbled the request, so check it directly
     return result
 
 
