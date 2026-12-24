@@ -270,6 +270,7 @@ async def fetch_profile(raw_username: str) -> dict:
                 "description": _text(r.get("description")),
             } for r in top
         ],
+        "own_repos": sum(not r.get("fork") for r in repos),
         "github_requests": 1 + pages + (not all_listed),
         "top_repos_complete": bool(all_listed or searched),
         "most_used_languages": [lang for lang, _ in languages],
@@ -328,22 +329,33 @@ def analyze(data: dict) -> dict:
     if theme is None:
         theme = "open-source-hero" if followers > 500 or public_repos > 50 else "builder"
 
-    if data.get("type") == "Organization":
-        vibe = bio and _shorten(bio, 120) or f"An organization building in the open{f', mostly in {top_lang}' if top_lang else ''}."
-    elif followers > 1000:
-        vibe = f"A prolific {f'{top_lang} ' if top_lang else ''}developer with a massive following who shapes the open-source world."
-    elif public_repos > 30:
-        vibe = f"A passionate builder who ships constantly — {public_repos:,} public repos and counting."
-    elif bio:
+    # Say only what the data shows, and prefer the person's own words. Forks are not their work.
+    language = f"{top_lang} " if top_lang else ""
+    own_repos = _int(data.get("own_repos", public_repos))
+    only_forks = bool(repos) and own_repos == 0 and "own_repos" in data
+    year = _text(data.get("created_at"))[:4]
+    if bio:
         vibe = _shorten(bio, 120)
+    elif data.get("type") == "Organization":
+        vibe = f"An organization building in the open{f', mostly in {top_lang}' if top_lang else ''}."
+    elif followers > 1000:
+        article = "An" if top_lang[:1].lower() in tuple("aeiou") else "A"
+        vibe = f"{article} {language}developer with {followers:,} people following their work."
+    elif own_repos > 30:
+        more = "+" if public_repos > REPOS_PER_PAGE * MAX_REPO_PAGES else ""  # not all were listed
+        vibe = f"A builder with {own_repos:,}{more} public repos of their own and counting."
+    elif only_forks:
+        vibe = "Exploring other people's projects on GitHub."
     elif top_lang:
         vibe = f"A focused {top_lang} developer crafting solutions one commit at a time."
     else:
-        vibe = "A developer at the start of their GitHub story."
+        vibe = f"On GitHub since {year}." if year.isdigit() else "A GitHub user."
 
     if repos:
         name, stars = _text(repos[0].get("name")) or "Untitled", _int(repos[0].get("stars"))
-        if stars > 1000:
+        if only_forks:
+            fun_fact = f"Has a copy of '{name}'."
+        elif stars > 1000:
             fun_fact = f"Their repo '{name}' has {stars:,} stars — serious street cred."
         elif stars:
             label = "Most-starred" if data.get("top_repos_complete", True) else "Popular"

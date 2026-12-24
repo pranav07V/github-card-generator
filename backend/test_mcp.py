@@ -251,6 +251,25 @@ class Analysis(unittest.TestCase):
         self.assertIn("Untitled", cards.render_card("x", bad, cards.analyze(bad)))
         self.assertTrue(cards.render_card("x", {}, {}))
 
+    def test_own_bio_always_comes_first(self):
+        for extra in ({}, {"followers": 5000}, {"public_repos": 40, "own_repos": 40}, {"type": "Organization"},
+                      {"own_repos": 0, "top_repos": [{"name": "fork"}]}):
+            with self.subTest(extra):
+                self.assertEqual(cards.analyze({"bio": "My own words", **extra})["developer_vibe"], "My own words")
+
+    def test_claims_match_the_data(self):
+        for data, expected in [
+            ({"followers": 5000, "most_used_languages": ["C"]}, "A C developer with 5,000 people following their work."),
+            ({"followers": 5000}, "A developer with 5,000 people following their work."),
+            ({"public_repos": 90, "own_repos": 31}, "A builder with 31 public repos of their own and counting."),
+            ({"public_repos": 900, "own_repos": 400, "top_repos_complete": True}, "A builder with 400+ public repos of their own and counting."),
+            ({"public_repos": 40, "own_repos": 2, "most_used_languages": ["Go"]}, "A focused Go developer crafting solutions one commit at a time."),
+            ({"created_at": "2011-01-25T18:44:36Z"}, "On GitHub since 2011."),
+            ({}, "A GitHub user."),
+        ]:
+            with self.subTest(data):
+                self.assertEqual(cards.analyze(data)["developer_vibe"], expected)
+
     def test_long_bio_is_shortened_at_a_word(self):
         vibe = cards.analyze({"bio": "word " * 60})["developer_vibe"]
         self.assertLessEqual(len(vibe), 121)
@@ -259,6 +278,16 @@ class Analysis(unittest.TestCase):
 
     def test_singular_star(self):
         self.assertTrue(cards.analyze({"top_repos": [{"name": "a", "stars": 1}]})["fun_fact"].endswith("1 star."))
+
+
+class ForksOnly(CardTestCase):
+    async def test_copies_of_other_projects_are_not_called_their_work(self):
+        self.github_profile(user(public_repos=40), [repo(name=f"fork{i}", fork=True, language="C") for i in range(40)])
+        data = await cards.fetch_profile("octo")
+        analysis = cards.analyze(data)
+        self.assertEqual(data["own_repos"], 0)
+        self.assertEqual(analysis["developer_vibe"], "Exploring other people's projects on GitHub.")
+        self.assertEqual(analysis["fun_fact"], "Has a copy of 'fork0'.")
 
 
 class Rendering(CardTestCase):
