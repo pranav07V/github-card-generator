@@ -122,10 +122,10 @@ def reserve_allowance(request: Request) -> list | None:
     return visit
 
 
-def settle(visit: list | None, result: dict | None) -> None:
+def settle(visit: list | None, result: dict | None, wasted: int = 0) -> None:
     """Replace the reserved amount with the real one. Every card costs at least 1, for Gemini."""
     if visit:
-        visit[1] = max(1, (result or {}).get("github_requests") or 0)
+        visit[1] = max(1, (result or {}).get("github_requests") or 0) + wasted
 
 
 async def rebuild_card(request: Request, username: str, theme: str | None) -> Response | None:
@@ -149,7 +149,7 @@ async def rebuild_card(request: Request, username: str, theme: str | None) -> Re
     return HTMLResponse(
         '<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Card unavailable</title>'
-        f'<p style="font: 18px/1.5 system-ui, sans-serif; margin: 20vh auto; max-width: 30em; padding: 0 20px">{escape(message)}</p>',
+        f'<p class="problem" style="font: 18px/1.5 system-ui, sans-serif; margin: 20vh auto; max-width: 30em; padding: 0 20px">{escape(message)}</p>',
         status_code=status, headers=CARD_HEADERS)
 
 
@@ -223,35 +223,39 @@ async def ask_agent(username: str, theme: str) -> dict | None:
         await session_service.delete_session(app_name=APP_NAME, user_id=USER_ID, session_id=session_id)
 
 
-async def agent_card(username: str, theme: str) -> dict | None:
-    """Try the agent; return None whenever the card should be built directly instead."""
+async def agent_card(username: str, theme: str) -> tuple[dict | None, int]:
+    """Try the agent. Returns None whenever the card should be built directly instead,
+    and how many GitHub requests an answer that can't be used has cost."""
     global _agent_paused_until
     if not config.gemini_configured() or time.monotonic() < _agent_paused_until:
-        return None
+        return None, 0
     try:
         result = await asyncio.wait_for(ask_agent(username, theme), AGENT_TIMEOUT)
     except Exception as exc:
         log.warning("Agent unavailable, building cards directly for %ss: %s: %s",
                     AGENT_COOLDOWN, type(exc).__name__, str(exc)[:300])
         _agent_paused_until = time.monotonic() + AGENT_COOLDOWN
-        return None
+        return None, 0
     # Only trust a result for the card that was actually requested.
     if result and "card_url" in result and result["card_url"] != cards.card_url(username, theme):
         log.warning("Agent created %s when asked for %s", result["card_url"], username)
-        return None
+        return None, result.get("github_requests") or 0
     if result and result.get("code") in ("invalid_username", "invalid_theme", "not_found"):
-        return None  # the model may have garbled the request, so check it directly
-    return result
+        # The model may have garbled the request, so check it directly.
+        return None, 1 if result["code"] == "not_found" else 0
+    return result, 0
 
 
 @app.post("/generate", response_model=GenerateResponse)
 async def generate_card(request: GenerateRequest, http_request: Request):
     visit = result = None
+    wasted = 0
     try:
         username = cards.normalize_username(request.username)
         theme = cards.normalize_theme(request.theme) or "auto"
         visit = reserve_allowance(http_request)
-        result = await agent_card(username, theme) or await cards.create_card(username, theme)
+        result, wasted = await agent_card(username, theme)
+        result = result or await cards.create_card(username, theme)
         if "error" in result:
             raise cards.CardError(result["code"], result["error"])
         return result
@@ -261,7 +265,7 @@ async def generate_card(request: GenerateRequest, http_request: Request):
         log.exception("Unexpected error while generating a card")
         raise HTTPException(status_code=500, detail="Something went wrong while making the card. Try again.")
     finally:
-        settle(visit, result)
+        settle(visit, result, wasted)
 
 
 @app.get("/card/{username}")

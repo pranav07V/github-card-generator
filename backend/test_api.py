@@ -157,6 +157,19 @@ class VisitorLimit(ApiTestCase):
         self.assertEqual(self.statuses(2, "8.8.8.8"), [200, 429])
         self.assertNotIn("github_requests", self.visit("8.8.4.4").json())
 
+    def test_checking_the_agents_answer_again_is_charged_too(self):
+        self.github(lambda r: httpx.Response(404))
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT", REAL_LIMIT))
+        self.agent.return_value = {"error": "not found", "code": "not_found"}  # one request, in the agent's process
+        codes = [self.visit("8.8.8.8", username=f"ghost{i}").status_code for i in range(30)]
+        self.assertIn(429, codes)
+        self.assertLessEqual(self.agent.await_count + len(self.requests), 50)
+
+    def test_a_card_for_someone_else_is_charged_too(self):
+        self.agent.return_value = {"username": "x", "card_url": "/static/cards/x.html", "theme": "builder", "github_requests": 6}
+        self.visit("8.8.8.8")
+        self.assertEqual([cost for _, cost in main._visits["8.8.8.8"]], [7])
+
     def test_old_visitors_are_forgotten(self):
         self.visit("8.8.8.8")
         with mock.patch.object(main.time, "monotonic", return_value=time.monotonic() + 3601):
@@ -260,7 +273,7 @@ class Files(ApiTestCase):
         response = self.static_files().get("/static/cards/ghost.html")
         self.assertEqual(response.status_code, 404)
         self.assertIn("text/html", response.headers["content-type"])
-        self.assertIn("No GitHub user named", response.text)
+        self.assertRegex(response.text, r'<p class="problem"[^>]*>No GitHub user named')  # app.js shows this
 
     def test_only_card_names_are_rebuilt(self):
         self.github_profile()

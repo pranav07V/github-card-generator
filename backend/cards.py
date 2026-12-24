@@ -247,7 +247,7 @@ async def fetch_profile(raw_username: str) -> dict:
         raise CardError("upstream", "Couldn't reach GitHub. Check the server's connection and try again.") from exc
 
     # Forks are other people's work; only use them when there is nothing else.
-    own = [r for r in repos if not r.get("fork")] or repos
+    own = [r for r in repos if not r.get("fork")] or searched or repos
     top = sorted(searched or own, key=lambda r: _int(r.get("stargazers_count")), reverse=True)[:TOP_REPOS]
     languages = Counter(r["language"] for r in own if r.get("language")).most_common(5)
     login = user.get("login") or username
@@ -270,7 +270,7 @@ async def fetch_profile(raw_username: str) -> dict:
                 "description": _text(r.get("description")),
             } for r in top
         ],
-        "own_repos": sum(not r.get("fork") for r in repos),
+        "own_repos": max(sum(not r.get("fork") for r in repos), len(searched)),
         "github_requests": 1 + pages + (not all_listed),
         "top_repos_complete": bool(all_listed or searched),
         "most_used_languages": [lang for lang, _ in languages],
@@ -330,9 +330,11 @@ def analyze(data: dict) -> dict:
         theme = "open-source-hero" if followers > 500 or public_repos > 50 else "builder"
 
     # Say only what the data shows, and prefer the person's own words. Forks are not their work.
-    language = f"{top_lang} " if top_lang else ""
     own_repos = _int(data.get("own_repos", public_repos))
     only_forks = bool(repos) and own_repos == 0 and "own_repos" in data
+    if only_forks:
+        top_lang = ""
+    language = f"{top_lang} " if top_lang else ""
     year = _text(data.get("created_at"))[:4]
     if bio:
         vibe = _shorten(bio, 120)

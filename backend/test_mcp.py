@@ -290,6 +290,22 @@ class ForksOnly(CardTestCase):
         self.assertEqual(analysis["fun_fact"], "Has a copy of 'fork0'.")
 
 
+    async def test_own_famous_repo_among_many_forks_is_not_called_a_copy(self):
+        forks = [repo(name=f"fork{i}", fork=True, language="C") for i in range(500)]
+        famous = repo(name="famous", stargazers_count=90000, language="Rust")
+        self.github_profile(user(public_repos=501), [*forks, famous])
+        data = await cards.fetch_profile("octo")
+        analysis = cards.analyze(data)
+        self.assertEqual(analysis["fun_fact"], "Their repo 'famous' has 90,000 stars — serious street cred.")
+        self.assertEqual(analysis["developer_vibe"], "A focused Rust developer crafting solutions one commit at a time.")
+
+    def test_languages_of_forks_are_not_called_their_own(self):
+        forks = {"own_repos": 0, "top_repos": [{"name": "fork"}], "most_used_languages": ["C"]}
+        self.assertEqual(cards.analyze({**forks, "type": "Organization"})["developer_vibe"], "An organization building in the open.")
+        self.assertEqual(cards.analyze({**forks, "followers": 5000})["developer_vibe"],
+                         "A developer with 5,000 people following their work.")
+
+
 class Rendering(CardTestCase):
     def test_untrusted_text_is_escaped(self):
         evil = '"><script>alert(1)</script>'

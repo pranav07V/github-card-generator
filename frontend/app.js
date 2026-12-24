@@ -131,7 +131,9 @@ async function showCard({ card_url: path, username }) {
     await loadPreview(previewUrl.href);
     if (!previewIsReady(previewUrl.href) || !cardElement()) {
         hasCard = false;
-        throw new Error("The card couldn't be loaded. Try again.");
+        // The server's own page says why, for example that there is no such user.
+        const problem = previewIsReady(previewUrl.href) && frame.contentDocument.querySelector('.problem')?.textContent;
+        throw new Error(problem || "The card couldn't be loaded. Try again.");
     }
 
     // In the preview, show the card itself without the backdrop its own page has.
@@ -155,7 +157,7 @@ async function showCard({ card_url: path, username }) {
 async function loadPreview(href) {
     let finished = false;
     frame.addEventListener('load', () => { finished = true; }, { once: true });
-    frame.src = href;
+    frame.contentWindow.location.replace(href); // unlike frame.src, adds no step for the Back button
     const giveUpAt = Date.now() + PREVIEW_TIMEOUT_MS;
     while (!finished && !previewIsReady(href) && Date.now() < giveUpAt) {
         await new Promise((resolve) => setTimeout(resolve, 50));
