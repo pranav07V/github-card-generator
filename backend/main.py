@@ -1,128 +1,171 @@
-import os
-import re
+import asyncio
 import json
 import logging
-from dotenv import load_dotenv
+import os
+import time
+import uuid
+from contextlib import aclosing, asynccontextmanager
 
-load_dotenv()
+import config  # must run first: loads .env and sets up TLS
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
 from google.adk import Runner
-from google.adk.sessions import InMemorySessionService
 from google.adk.memory import InMemoryMemoryService
+from google.adk.sessions import InMemorySessionService
+from google.genai import types
+from pydantic import BaseModel, Field
+
+import cards
 from agent import github_card_agent
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="GitHub Dev Card Generator")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
-                   allow_methods=["*"], allow_headers=["*"])
+APP_NAME = "github_card_app"
+USER_ID = "default_user"
+AGENT_TIMEOUT = 60  # seconds
+AGENT_COOLDOWN = 300  # after a failure, skip the agent for this long
+
+STATUS_CODES = {"invalid_username": 400, "invalid_theme": 400, "not_found": 404,
+                "rate_limited": 429, "upstream": 502}
+CARD_HEADERS = {
+    "Content-Security-Policy": cards.CARD_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-cache",  # a card keeps its URL when regenerated
+}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    await runner.close()  # stops the MCP server subprocess
+
+
+app = FastAPI(title="GitHub Dev Card Generator", lifespan=lifespan)
+
+# The bundled frontend is same-origin. List other sites in ALLOWED_ORIGINS, comma-separated.
+allowed_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if allowed_origins:
+    app.add_middleware(CORSMiddleware, allow_origins=allowed_origins,
+                       allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 
 session_service = InMemorySessionService()
-memory_service = InMemoryMemoryService()
-runner = Runner(app_name="github_card_app", agent=github_card_agent,
-                session_service=session_service, memory_service=memory_service,
+runner = Runner(app_name=APP_NAME, agent=github_card_agent,
+                session_service=session_service, memory_service=InMemoryMemoryService(),
                 auto_create_session=True)
 
-static_path = os.path.join(os.path.dirname(__file__), "static")
-cards_path = os.path.join(static_path, "cards")
-os.makedirs(cards_path, exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_path), name="static")
+_agent_paused_until = 0.0
+
+
+class CardFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(CARD_HEADERS)
+        return response
+
+
+os.makedirs(cards.CARDS_DIR, exist_ok=True)
+app.mount("/static", CardFiles(directory=os.path.dirname(cards.CARDS_DIR)), name="static")
 
 
 class GenerateRequest(BaseModel):
-    username: str
+    username: str = Field(max_length=200)
+    theme: str = Field(default="auto", max_length=40)
+
 
 class GenerateResponse(BaseModel):
     username: str
     card_url: str
+    theme: str
 
 
-def extract_card_url(text: str) -> str | None:
-    """Pull /static/cards/xxx.html from whatever the agent returned."""
-    text = text.strip().strip("'").strip('"')
-    if text.startswith("/static/cards/") and text.endswith(".html"):
-        return text
-    # Fallback to finding the path if it's embedded in other text
-    match = re.search(r"/static/cards/[\w\-\.]+\.html", text)
-    return match.group(0) if match else None
+def parse_tool_result(response) -> dict | None:
+    """Unwrap the dict create_dev_card returned from ADK's MCP response envelope."""
+    if not isinstance(response, dict) or response.get("isError"):
+        return None
+    candidates = [response.get("structuredContent"), response]
+    for part in response.get("content") or []:
+        try:
+            candidates.append(json.loads(part["text"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    for item in candidates:
+        if isinstance(item, dict):
+            inner = item.get("result")
+            item = inner if isinstance(inner, dict) else item
+            if "card_url" in item or ("error" in item and "code" in item):
+                return item
+    return None
 
 
-@app.get("/")
-def root():
-    return {"status": "Backend is running"}
+async def ask_agent(username: str, theme: str) -> dict | None:
+    """Have the agent create the card. Returns the tool's own result, not the model's retelling."""
+    session_id = uuid.uuid4().hex  # isolated, so earlier requests can't influence this one
+    message = types.Content(role="user", parts=[
+        types.Part.from_text(text=f"Generate a dev card for {username} with theme {theme}")])
+    try:
+        async with aclosing(runner.run_async(
+                user_id=USER_ID, session_id=session_id, new_message=message)) as events:
+            async for event in events:
+                if event.error_code:
+                    raise RuntimeError(f"{event.error_code}: {event.error_message}")
+                for call in event.get_function_responses():
+                    if call.name == "create_dev_card":
+                        return parse_tool_result(call.response)
+        return None
+    finally:
+        await session_service.delete_session(app_name=APP_NAME, user_id=USER_ID, session_id=session_id)
+
+
+async def agent_card(username: str, theme: str) -> dict | None:
+    """Try the agent; return None whenever the card should be built directly instead."""
+    global _agent_paused_until
+    if not config.gemini_configured() or time.monotonic() < _agent_paused_until:
+        return None
+    try:
+        result = await asyncio.wait_for(ask_agent(username, theme), AGENT_TIMEOUT)
+    except Exception as exc:
+        log.warning("Agent unavailable, building cards directly for %ss: %s: %s",
+                    AGENT_COOLDOWN, type(exc).__name__, str(exc)[:300])
+        _agent_paused_until = time.monotonic() + AGENT_COOLDOWN
+        return None
+    # Only trust a result for the card that was actually requested.
+    if result and "card_url" in result and result["card_url"] != cards.card_url(username, theme):
+        log.warning("Agent created %s when asked for %s", result["card_url"], username)
+        return None
+    if result and result.get("code") in ("invalid_username", "invalid_theme"):
+        return None  # the request was already validated, so the model garbled it
+    return result
 
 
 @app.post("/generate", response_model=GenerateResponse)
 async def generate_card(request: GenerateRequest):
-    username = request.username.strip()
-    if not username:
-        raise HTTPException(status_code=400, detail="Username is required")
-
     try:
-        from google.genai import types
-        content = types.Content(role="user",
-            parts=[types.Part.from_text(text=f"Generate a dev card for {username}")])
-
-        final_response = ""
-        async for event in runner.run_async(
-            user_id="default_user",
-            session_id=f"session_{username}",
-            new_message=content
-        ):
-            log.info(f"EVENT is_final={event.is_final_response()}")
-            if event.is_final_response() and event.content and event.content.parts:
-                for part in event.content.parts:
-                    if hasattr(part, "text") and part.text:
-                        final_response = part.text.strip()
-                        log.info(f"Final response text: {final_response[:200]}")
-                        break
-
-        if not final_response:
-            # Check if file was saved anyway
-            card_file = os.path.join(cards_path, f"{username}.html")
-            if os.path.exists(card_file):
-                return GenerateResponse(username=username, card_url=f"/static/cards/{username}.html")
-            raise HTTPException(status_code=500, detail="Agent produced no response")
-
-        # Check if agent returned a structured error
-        if "error" in final_response.lower():
-            try:
-                err_data = json.loads(final_response)
-                if isinstance(err_data, dict) and "error" in err_data:
-                    raise HTTPException(status_code=404, detail=err_data["error"])
-            except json.JSONDecodeError:
-                pass
-
-        card_url = extract_card_url(final_response)
-        if not card_url:
-            card_file = os.path.join(cards_path, f"{username}.html")
-            if os.path.exists(card_file):
-                card_url = f"/static/cards/{username}.html"
-            else:
-                log.error(f"Could not extract URL from: {final_response}")
-                raise HTTPException(status_code=400,
-                    detail=f"Card generation error: {final_response[:200]}")
-
-        return GenerateResponse(username=username, card_url=card_url)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        log.exception(f"Unexpected error for {username}: {e}")
-        raise HTTPException(status_code=500, detail=f"Generation failed: {str(e)}")
+        username = cards.normalize_username(request.username)
+        theme = cards.normalize_theme(request.theme) or "auto"
+        result = await agent_card(username, theme) or await cards.create_card(username, theme)
+        if "error" in result:
+            raise cards.CardError(result["code"], result["error"])
+        return result
+    except cards.CardError as exc:
+        raise HTTPException(status_code=STATUS_CODES.get(exc.code, 502), detail=exc.message)
+    except Exception:
+        log.exception("Unexpected error while generating a card")
+        raise HTTPException(status_code=500, detail="Something went wrong while making the card. Try again.")
 
 
 @app.get("/card/{username}")
-async def get_card(username: str):
-    file_path = os.path.join(cards_path, f"{username}.html")
-    if os.path.exists(file_path):
-        return FileResponse(file_path)
-    raise HTTPException(status_code=404, detail="Card not found")
+def get_card(username: str, theme: str = "auto"):
+    try:
+        path = os.path.join(cards.CARDS_DIR, cards.card_filename(username, theme))
+    except cards.CardError:
+        path = ""
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Card not found")
+    return FileResponse(path, headers=CARD_HEADERS)
 
 
 @app.get("/health")
@@ -130,7 +173,25 @@ def health_check():
     return {"status": "healthy"}
 
 
+# In Docker the frontend is a separate nginx container. When running from the
+# repo, serve it here too so `python main.py` is the whole app.
+FRONTEND_DIR = os.path.join(os.path.dirname(config.BASE_DIR), "frontend")
+FRONTEND_FILES = {"/": "index.html", "/styles.css": "styles.css", "/app.js": "app.js"}
+
+
+def _serve(path: str):
+    return lambda: FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+if os.path.isfile(os.path.join(FRONTEND_DIR, "index.html")):
+    for route, name in FRONTEND_FILES.items():
+        app.get(route, include_in_schema=False)(_serve(os.path.join(FRONTEND_DIR, name)))
+else:
+    @app.get("/")
+    def root():
+        return {"status": "Backend is running"}
+
+
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.getenv("PORT", 8080))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT") or 8080))

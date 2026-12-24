@@ -1,0 +1,199 @@
+'use strict';
+
+const REQUEST_TIMEOUT_MS = 150000;
+const $ = (id) => document.getElementById(id);
+
+const form = $('card-form');
+const input = $('username');
+const button = $('generate-btn');
+const errorMsg = $('error-msg');
+const frame = $('card-frame');
+const statusMsg = $('status');
+const copyBtn = $('copy-btn');
+
+let busy = false;
+let hasCard = false;
+let cardUrl = '';
+let copyTimer;
+
+form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    generateCard();
+});
+
+document.querySelectorAll('[data-example]').forEach((example) => {
+    example.addEventListener('click', () => {
+        if (busy) return;
+        input.value = example.dataset.example;
+        generateCard();
+    });
+});
+
+input.addEventListener('input', clearError);
+copyBtn.addEventListener('click', copyLink);
+window.addEventListener('resize', fitFrame);
+
+async function generateCard() {
+    if (busy) return;
+    clearError();
+
+    const username = input.value.trim();
+    if (!username) {
+        showError('Enter a GitHub username.');
+        input.focus();
+        return;
+    }
+
+    setBusy(true);
+    try {
+        const data = await requestCard(username, form.elements.theme.value);
+        await showCard(data);
+    } catch (error) {
+        showError(error.message);
+        statusMsg.textContent = '';
+    } finally {
+        setBusy(false);
+    }
+}
+
+async function requestCard(username, theme) {
+    let response;
+    try {
+        response = await fetch('/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, theme }),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+    } catch (error) {
+        throw new Error(error.name === 'TimeoutError'
+            ? 'This is taking too long. Try again.'
+            : "Couldn't reach the server. Check your connection and try again.");
+    }
+
+    // A proxy error page is HTML, so the body may not be JSON.
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+        // Validation errors arrive as a list; only show messages written for people.
+        const detail = data && typeof data.detail === 'string' ? data.detail : '';
+        throw new Error(detail || (response.status === 422
+            ? "That username or theme isn't valid."
+            : 'The server had a problem. Try again in a moment.'));
+    }
+    if (!data || !data.card_url) throw new Error('The server had a problem. Try again in a moment.');
+    return data;
+}
+
+async function showCard({ card_url: path, username }) {
+    const url = new URL(path, window.location.origin);
+
+    // A regenerated card keeps its URL, so force the preview to reload it.
+    const previewUrl = new URL(url);
+    previewUrl.searchParams.set('v', Date.now());
+    await new Promise((resolve) => {
+        frame.addEventListener('load', resolve, { once: true });
+        frame.src = previewUrl.href;
+    });
+    if (!cardElement()) {
+        hasCard = false;
+        throw new Error("The card was created but couldn't be loaded. Try again.");
+    }
+
+    // In the preview, show the card itself without the backdrop its own page has.
+    const body = frame.contentDocument.body;
+    body.style.padding = '0';
+    body.style.background = 'transparent';
+
+    cardUrl = url.href;
+    hasCard = true;
+    frame.title = `Dev card for ${username}`;
+    $('open-link').href = cardUrl;
+    $('download-link').href = cardUrl;
+    $('download-link').download = `${username}-dev-card.html`;
+    resetCopyButton();
+    statusMsg.textContent = `Card ready for ${username}.`;
+}
+
+function cardElement() {
+    try {
+        return frame.contentDocument?.querySelector('.dev-card') ?? null;
+    } catch {
+        return null; // the browser showed its own error page
+    }
+}
+
+/** Size the preview to the card so it never scrolls or gets cut off. */
+function fitFrame() {
+    const card = frame.hidden ? null : cardElement();
+    if (!card) return;
+    frame.style.height = `${Math.ceil(card.getBoundingClientRect().height)}px`;
+}
+
+function setBusy(value) {
+    busy = value;
+    // aria-disabled keeps keyboard focus on the button, unlike disabled.
+    button.setAttribute('aria-disabled', String(value));
+    button.textContent = value ? 'Generating…' : 'Generate card';
+    $('stage').setAttribute('aria-busy', String(value));
+    if (value) statusMsg.textContent = 'Reading the profile and building the card…';
+
+    $('loading').hidden = !value;
+    $('empty').hidden = value || hasCard;
+    frame.hidden = value || !hasCard;
+    $('actions').hidden = value || !hasCard;
+    fitFrame();
+
+    if (value && window.matchMedia('(max-width: 860px)').matches) {
+        const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        $('stage').scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    }
+}
+
+async function copyLink() {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(cardUrl);
+        } else {
+            copyWithSelection(cardUrl);
+        }
+        copyBtn.textContent = 'Copied';
+        statusMsg.textContent = 'Link copied.';
+    } catch {
+        statusMsg.textContent = `Couldn't copy automatically. The link is ${cardUrl}`;
+        return;
+    }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(resetCopyButton, 2000);
+}
+
+/** Clipboard fallback for plain-http pages. */
+function copyWithSelection(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    copyBtn.focus();
+    if (!copied) throw new Error('copy failed');
+}
+
+function resetCopyButton() {
+    clearTimeout(copyTimer);
+    copyBtn.textContent = 'Copy link';
+}
+
+function showError(message) {
+    errorMsg.textContent = message;
+    errorMsg.hidden = false;
+    input.setAttribute('aria-invalid', 'true');
+    errorMsg.scrollIntoView({ block: 'nearest' });
+}
+
+function clearError() {
+    errorMsg.hidden = true;
+    errorMsg.textContent = '';
+    input.removeAttribute('aria-invalid');
+}

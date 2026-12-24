@@ -2,221 +2,78 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Turn any public GitHub profile into a shareable developer card.">
+    <meta name="color-scheme" content="light dark">
     <title>GitHub Dev Card Generator</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg-color: #0d1117;
-            --container-bg: #161b22;
-            --border-color: #30363d;
-            --text-primary: #c9d1d9;
-            --text-secondary: #8b949e;
-            --accent-green: #238636;
-            --accent-green-hover: #2ea043;
-            --accent-blue: #58a6ff;
-            --error-red: #f85149;
-        }
-        body {
-            margin: 0; padding: 0;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-            background-color: var(--bg-color);
-            color: var(--text-primary);
-            display: flex; justify-content: center; align-items: center; min-height: 100vh;
-        }
-        .container {
-            max-width: 600px; width: 90%;
-            background: var(--container-bg);
-            padding: 40px; border-radius: 12px;
-            border: 1px solid var(--border-color);
-            box-shadow: 0 8px 24px rgba(0,0,0,0.5); text-align: center;
-        }
-        h1 {
-            font-size: 2rem; font-weight: 700; margin-bottom: 8px;
-            background: linear-gradient(90deg, #58a6ff, #bc8cff);
-            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-        }
-        p.subheading { color: var(--text-secondary); margin-bottom: 30px; font-size: 1rem; }
-        .input-group { display: flex; flex-direction: column; gap: 15px; margin-bottom: 30px; }
-        input {
-            width: 100%; padding: 12px 16px;
-            background: var(--bg-color); border: 1px solid var(--border-color);
-            color: white; border-radius: 6px; font-size: 1rem; outline: none;
-            transition: border-color 0.2s, box-shadow 0.2s; box-sizing: border-box;
-        }
-        input:focus { border-color: var(--accent-blue); box-shadow: 0 0 0 3px rgba(88,166,255,0.3); }
-        button.generate-btn {
-            padding: 12px; background-color: var(--accent-green);
-            color: white; border: none; border-radius: 6px;
-            cursor: pointer; font-weight: 600; font-size: 1rem;
-            transition: transform 0.1s, background-color 0.2s;
-        }
-        button.generate-btn:hover { background-color: var(--accent-green-hover); transform: translateY(-1px); }
-        button.generate-btn:active { transform: translateY(0); }
-        .skeleton {
-            display: none; flex-direction: column; align-items: center;
-            gap: 15px; margin-top: 30px; animation: pulse 1.5s infinite ease-in-out;
-        }
-        @keyframes pulse { 0% { opacity: 0.6; } 50% { opacity: 1; } 100% { opacity: 0.6; } }
-        .skeleton-circle { width: 80px; height: 80px; background: var(--border-color); border-radius: 50%; }
-        .skeleton-line { width: 60%; height: 20px; background: var(--border-color); border-radius: 4px; }
-        .skeleton-line.short { width: 40%; height: 15px; }
-        .skeleton-box { width: 100%; height: 150px; background: var(--border-color); border-radius: 8px; }
-        #result-container { display: none; margin-top: 30px; animation: fadeIn 0.5s ease-out forwards; }
-        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-        #card-frame {
-            width: 100%; height: 450px; border: 1px solid var(--border-color);
-            border-radius: 12px; background: #0d1117; margin-bottom: 20px;
-        }
-        .action-group { display: flex; justify-content: center; gap: 10px; }
-        .share-btn {
-            background: var(--bg-color); color: var(--text-primary);
-            border: 1px solid var(--border-color); padding: 8px 16px;
-            border-radius: 6px; cursor: pointer; font-size: 0.9rem;
-            display: flex; align-items: center; gap: 6px; transition: background 0.2s;
-        }
-        .share-btn:hover { background: #21262d; }
-        #error-msg {
-            display: none; color: var(--error-red); margin-top: 20px;
-            font-size: 0.9rem; padding: 10px; border: 1px solid var(--error-red);
-            border-radius: 6px; background: rgba(248,81,73,0.1);
-        }
-    </style>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='3' width='24' height='26' rx='4' fill='%23176b3a'/%3E%3Ccircle cx='16' cy='13' r='4.5' fill='%23fff'/%3E%3Crect x='9' y='21' width='14' height='3' rx='1.5' fill='%23fff'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-    <div class="container">
-        <h1>GitHub Dev Card Generator</h1>
-        <p class="subheading">Enter any public GitHub username</p>
-        <div class="input-group">
-            <input type="text" id="username" placeholder="e.g. torvalds" spellcheck="false">
-            <button class="generate-btn" onclick="generateCard()">Generate Card</button>
-        </div>
-        <div id="error-msg"></div>
-        <div id="loading" class="skeleton">
-            <div class="skeleton-circle"></div>
-            <div class="skeleton-line"></div>
-            <div class="skeleton-line short"></div>
-            <div class="skeleton-box"></div>
-        </div>
-        <div id="result-container">
-            <iframe id="card-frame" title="Dev Card Preview"></iframe>
-            <div class="action-group">
-                <button id="copy-btn" class="share-btn" onclick="copyUrl()">
-                    <svg height="16" viewBox="0 0 16 16" width="16" fill="currentColor">
-                        <path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/>
-                        <path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/>
-                    </svg>
-                    <span id="copy-text">Copy Card URL</span>
-                </button>
-                <button class="share-btn" onclick="openCard()">
-                    <svg height="16" viewBox="0 0 16 16" width="16" fill="currentColor">
-                        <path d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.5.75a.75.75 0 0 1 .75-.75h3.5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0V4.56l-4.47 4.47a.75.75 0 1 1-1.06-1.06l4.47-4.47H11a.75.75 0 0 1-.75-.75Z"/>
-                    </svg>
-                    Open Card
-                </button>
+    <main class="layout">
+        <section class="controls" aria-labelledby="page-title">
+            <h1 id="page-title">GitHub Dev Card Generator</h1>
+            <p class="intro">Turn any public GitHub profile into a card you can share.</p>
+
+            <form id="card-form" novalidate>
+                <div class="field">
+                    <label for="username">GitHub username</label>
+                    <input type="text" id="username" name="username" placeholder="torvalds" maxlength="200"
+                           autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+                           aria-describedby="username-hint error-msg">
+                    <p id="username-hint" class="hint">A profile link works too.</p>
+                    <p id="error-msg" class="error" role="alert" hidden></p>
+                </div>
+
+                <fieldset class="field themes">
+                    <legend>Theme</legend>
+                    <label><input type="radio" name="theme" value="auto" checked><span class="swatch swatch-auto"></span>Automatic</label>
+                    <label><input type="radio" name="theme" value="builder"><span class="swatch swatch-builder"></span>Builder</label>
+                    <label><input type="radio" name="theme" value="hacker"><span class="swatch swatch-hacker"></span>Hacker</label>
+                    <label><input type="radio" name="theme" value="researcher"><span class="swatch swatch-researcher"></span>Researcher</label>
+                    <label><input type="radio" name="theme" value="designer"><span class="swatch swatch-designer"></span>Designer</label>
+                    <label><input type="radio" name="theme" value="open-source-hero"><span class="swatch swatch-open-source-hero"></span>Open source</label>
+                </fieldset>
+
+                <button type="submit" id="generate-btn" class="primary">Generate card</button>
+            </form>
+        </section>
+
+        <section class="preview" aria-label="Card preview">
+            <div id="stage" class="stage">
+                <div id="empty" class="empty">
+                    <p>Your card will appear here.</p>
+                    <div class="examples">
+                        <span>Try an example:</span>
+                        <button type="button" data-example="torvalds">torvalds</button>
+                        <button type="button" data-example="gaearon">gaearon</button>
+                        <button type="button" data-example="github">github</button>
+                    </div>
+                </div>
+
+                <div id="loading" class="skeleton" aria-hidden="true" hidden>
+                    <div class="sk-head"><span class="sk sk-avatar"></span><div><span class="sk sk-name"></span><span class="sk sk-handle"></span></div></div>
+                    <span class="sk"></span>
+                    <span class="sk sk-short"></span>
+                    <span class="sk sk-stats"></span>
+                    <span class="sk"></span>
+                    <span class="sk"></span>
+                    <span class="sk sk-short"></span>
+                </div>
+
+                <!-- No allow-scripts: cards show text written by strangers. -->
+                <iframe id="card-frame" title="Dev card preview" hidden
+                        sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
             </div>
-        </div>
-    </div>
-    <script>
-        let currentCardUrl = '';
 
-        document.getElementById('username').addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') {
-                generateCard();
-            }
-        });
-
-        async function generateCard() {
-            const input = document.getElementById('username');
-            const username = input.value.trim();
-            const errorDiv = document.getElementById('error-msg');
-            const loadingDiv = document.getElementById('loading');
-            const resultDiv = document.getElementById('result-container');
-            const iframe = document.getElementById('card-frame');
-            const btn = document.querySelector('.generate-btn');
-
-            if (!username) {
-                showError('Please enter a GitHub username.');
-                return;
-            }
-
-            errorDiv.style.display = 'none';
-            resultDiv.style.display = 'none';
-            loadingDiv.style.display = 'flex';
-            btn.disabled = true;
-            btn.innerText = 'Generating Card...';
-            btn.style.opacity = '0.7';
-
-            try {
-                const response = await fetch('/generate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username })
-                });
-
-                const text = await response.text();
-                let data;
-                try {
-                    data = JSON.parse(text);
-                } catch {
-                    throw new Error(text || 'Server error');
-                }
-
-                if (!response.ok) throw new Error(data.detail || 'Failed to generate card');
-                if (!data.card_url) throw new Error('No card URL returned');
-                
-                currentCardUrl = new URL(data.card_url, window.location.origin).href;
-                iframe.src = 'about:blank';
-                setTimeout(() => { iframe.src = currentCardUrl; }, 100);
-
-                loadingDiv.style.display = 'none';
-                resultDiv.style.display = 'block';
-            } catch (e) {
-                loadingDiv.style.display = 'none';
-                showError(e.message);
-            } finally {
-                btn.disabled = false;
-                btn.innerText = 'Generate Card';
-                btn.style.opacity = '1';
-            }
-        }
-
-        async function copyUrl() {
-            if (!currentCardUrl) return;
-            const copyText = document.getElementById('copy-text');
-            try {
-                if (navigator.clipboard && window.isSecureContext) {
-                    await navigator.clipboard.writeText(currentCardUrl);
-                } else {
-                    const textArea = document.createElement('textarea');
-                    textArea.value = currentCardUrl;
-                    document.body.appendChild(textArea);
-                    textArea.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(textArea);
-                }
-                const original = copyText.innerText;
-                copyText.innerText = '✓ Copied!';
-                setTimeout(() => {
-                    copyText.innerText = original;
-                }, 2000);
-            } catch (err) {
-                showError('Failed to copy URL to clipboard.');
-            }
-        }
-
-        function openCard() {
-            if (currentCardUrl) {
-                window.open(currentCardUrl, '_blank');
-            }
-        }
-
-        function showError(msg) {
-            const el = document.getElementById('error-msg');
-            el.innerText = msg;
-            el.style.display = 'block';
-        }
-    </script></body>
+            <div id="actions" class="actions" hidden>
+                <button type="button" id="copy-btn">Copy link</button>
+                <a id="open-link" target="_blank" rel="noopener">Open in new tab</a>
+                <a id="download-link">Download HTML</a>
+            </div>
+            <p id="status" class="status" role="status"></p>
+        </section>
+    </main>
+    <script src="/app.js"></script>
+</body>
 </html>

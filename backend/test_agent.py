@@ -1,34 +1,34 @@
+"""Agent setup tests, plus an opt-in live run (RUN_LIVE_TESTS=1 uses Gemini quota)."""
 import os
-from dotenv import load_dotenv
-load_dotenv()
+import unittest
 
-from google.genai import types
-from google.adk import Runner
-from google.adk.sessions import InMemorySessionService
-from google.adk.memory import InMemoryMemoryService
-from agent import github_card_agent
+import cards
+import config
+import main
+from agent import github_card_agent, mcp_toolset
 
-session_service = InMemorySessionService()
-memory_service = InMemoryMemoryService()
 
-runner = Runner(
-    app_name="github_card_app",
-    agent=github_card_agent,
-    session_service=session_service,
-    memory_service=memory_service,
-    auto_create_session=True
-)
+class AgentSetup(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_only_sees_the_one_step_tool(self):
+        """Starts the real MCP server subprocess; no network needed."""
+        try:
+            tools = await mcp_toolset.get_tools()
+        finally:
+            await mcp_toolset.close()
+        self.assertEqual([t.name for t in tools], ["create_dev_card"])
+        self.assertEqual(github_card_agent.name, "github_card_agent")
 
-content = types.Content(role="user", parts=[types.Part.from_text(text="Generate a dev card for torvalds")])
 
-for event in runner.run(
-    user_id="default_user",
-    session_id="test_user",
-    new_message=content
-):
-    print("EVENT: is_final_response =", event.is_final_response())
-    if event.is_final_response() and event.content and event.content.parts:
-        for part in event.content.parts:
-            if hasattr(part, "text") and part.text:
-                print("CONTENT:", part.text)
+@unittest.skipUnless(os.getenv("RUN_LIVE_TESTS") == "1" and config.gemini_configured(),
+                     "set RUN_LIVE_TESTS=1 and a Gemini key to run the real agent")
+class LiveAgent(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_creates_a_card(self):
+        try:
+            result = await main.ask_agent("torvalds", "auto")
+        finally:
+            await main.runner.close()
+        self.assertEqual(result and result.get("card_url"), cards.card_url("torvalds"), result)
 
+
+if __name__ == "__main__":
+    unittest.main()
