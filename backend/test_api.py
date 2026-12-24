@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import unittest
 from unittest import mock
 
@@ -82,6 +83,62 @@ class Generate(ApiTestCase):
     def test_a_user_called_error_works(self):
         self.github_profile()
         self.assertEqual(self.generate(username="error").status_code, 200)
+
+
+class VisitorLimit(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.github_profile()
+        self.patch(mock.patch.dict(main._visits, clear=True))
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT", 2))
+        self.patch(mock.patch.object(main, "VISITOR_LIMIT_WITH_TOKEN", 4))
+
+    def visit(self, address, forwarded=None, username="octo"):
+        client = TestClient(main.app, client=(address, 1))
+        headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+        return client.post("/generate", json={"username": username}, headers=headers)
+
+    def statuses(self, count, *args, **kwargs):
+        return [self.visit(*args, **kwargs).status_code for _ in range(count)]
+
+    def test_one_visitor_cannot_use_up_the_allowance(self):
+        self.assertEqual(self.statuses(3, "8.8.8.8"), [200, 200, 429])
+        self.assertIn("60 minutes", self.visit("8.8.8.8").json()["detail"])
+        self.assertEqual(self.visit("8.8.4.4").status_code, 200)
+
+    def test_limit_is_higher_with_a_token_and_ends_after_an_hour(self):
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t"}):
+            self.assertEqual(self.statuses(5, "8.8.8.8"), [200] * 4 + [429])
+        with mock.patch.object(main.time, "monotonic", return_value=time.monotonic() + 3601):
+            self.assertEqual(self.visit("8.8.8.8").status_code, 200)
+
+    def test_typing_mistakes_are_free(self):
+        self.assertEqual({self.visit("8.8.8.8", username="not valid").status_code for _ in range(5)}, {400})
+        self.assertEqual(self.visit("8.8.8.8").status_code, 200)
+
+    def test_visitors_are_not_limited_together_when_they_look_the_same(self):
+        for address in ("127.0.0.1", "192.168.1.5", "169.254.169.126", "testclient"):
+            with self.subTest(address):
+                self.assertEqual(self.statuses(4, address), [200] * 4)
+        self.assertEqual(self.statuses(4, "172.18.0.3", "8.8.8.8"), [200] * 4)  # a proxy we were not told about
+
+    def test_visitor_behind_known_proxies(self):
+        with mock.patch.object(main, "TRUSTED_PROXIES", 1):
+            self.assertEqual(self.statuses(3, "172.18.0.3", "8.8.8.8"), [200, 200, 429])
+            self.assertEqual(self.visit("172.18.0.3", "1.1.1.1, 8.8.8.8").status_code, 429)  # made-up first entry
+            self.assertEqual(self.visit("172.18.0.3", "8.8.4.4").status_code, 200)
+        with mock.patch.object(main, "TRUSTED_PROXIES", 3):
+            self.assertEqual(self.visit("169.254.1.1", "8.8.8.8, 169.254.1.1, 34.1.1.1").status_code, 429)
+
+    def test_one_ipv6_household_is_one_visitor(self):
+        codes = [self.visit(f"2001:4860:4860::{i}").status_code for i in (1, 2, 3)]
+        self.assertEqual(codes, [200, 200, 429])
+
+    def test_rebuilding_shared_cards_counts_but_opening_saved_ones_does_not(self):
+        client = TestClient(main.app, client=("8.8.8.8", 1))
+        codes = [client.get(f"/card/user{i}").status_code for i in range(3)]
+        self.assertEqual(codes, [200, 200, 429])
+        self.assertEqual({client.get("/card/user0").status_code for _ in range(5)}, {200})
 
 
 class ToolResults(unittest.TestCase):

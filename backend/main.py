@@ -1,6 +1,8 @@
 import asyncio
+import ipaddress
 import json
 import logging
+import math
 import os
 import time
 import uuid
@@ -9,7 +11,7 @@ from html import escape
 
 import config  # must run first: loads .env and sets up TLS
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +32,10 @@ APP_NAME = "github_card_app"
 USER_ID = "default_user"
 AGENT_TIMEOUT = 60  # seconds
 AGENT_COOLDOWN = 300  # after a failure, skip the agent for this long
+TRUSTED_PROXIES = int(os.getenv("TRUSTED_PROXIES") or 0)  # see visitor_id
+VISITOR_WINDOW = 3600  # seconds
+VISITOR_LIMIT = 20  # cards per visitor per window; GitHub allows 60 requests an hour without a token...
+VISITOR_LIMIT_WITH_TOKEN = 100  # ...and 5000 with one
 
 STATUS_CODES = {"invalid_username": 400, "invalid_theme": 400, "not_found": 404,
                 "rate_limited": 429, "upstream": 502}
@@ -60,15 +66,53 @@ runner = Runner(app_name=APP_NAME, agent=github_card_agent,
                 auto_create_session=True)
 
 _agent_paused_until = 0.0
+_visits: dict[str, list[float]] = {}  # visitor -> when they made cards, oldest first
 
 
-async def rebuild_card(username: str, theme: str | None) -> Response | None:
+def visitor_id(request: Request) -> str | None:
+    """The visitor's public address, or None when visitors can't be told apart.
+
+    Behind a proxy every request comes from the proxy's private address. Set
+    TRUSTED_PROXIES to how many addresses the proxies add to X-Forwarded-For, so
+    the visitor's own is read from there. Earlier entries can be made up.
+    """
+    address = request.client.host if request.client else ""
+    forwarded = [a.strip() for a in ",".join(request.headers.getlist("x-forwarded-for")).split(",")]
+    if 0 < TRUSTED_PROXIES <= len(forwarded):
+        address = forwarded[-TRUSTED_PROXIES]
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return None
+    if not ip.is_global:
+        return None
+    return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
+def count_visit(request: Request) -> None:
+    """Stop one visitor from using up the GitHub and Gemini allowance that everyone shares."""
+    visitor = visitor_id(request)
+    if visitor is None:
+        return
+    now = time.monotonic()
+    for key in [k for k, times in _visits.items() if now - times[-1] >= VISITOR_WINDOW]:
+        del _visits[key]
+    recent = [t for t in _visits.get(visitor, []) if now - t < VISITOR_WINDOW]
+    if len(recent) >= (VISITOR_LIMIT_WITH_TOKEN if config.github_token() else VISITOR_LIMIT):
+        minutes = math.ceil((recent[0] + VISITOR_WINDOW - now) / 60)
+        raise cards.CardError("rate_limited", "You've made a lot of cards in the last hour. "
+                              f"Try again in about {minutes} minute{'s' if minutes != 1 else ''}.")
+    _visits[visitor] = [*recent, now]
+
+
+async def rebuild_card(request: Request, username: str, theme: str | None) -> Response | None:
     """Make a missing card again. Returns None, or a page saying why it could not be done.
 
     Cards are saved on this server's own disk, so a restart, a redeploy or another
     instance may not have a card that someone has already shared.
     """
     try:
+        count_visit(request)
         await cards.create_card(username, theme)
         return None
     except cards.CardError as exc:
@@ -92,7 +136,7 @@ class CardFiles(StaticFiles):
             card = cards.parse_card_filename(filename) if folder == "cards" else None
             if exc.status_code != 404 or not card:
                 raise
-            problem = await rebuild_card(*card)
+            problem = await rebuild_card(Request(scope), *card)
             if problem:
                 return problem
             response = await super().get_response(path, scope)
@@ -175,10 +219,11 @@ async def agent_card(username: str, theme: str) -> dict | None:
 
 
 @app.post("/generate", response_model=GenerateResponse)
-async def generate_card(request: GenerateRequest):
+async def generate_card(request: GenerateRequest, http_request: Request):
     try:
         username = cards.normalize_username(request.username)
         theme = cards.normalize_theme(request.theme) or "auto"
+        count_visit(http_request)
         result = await agent_card(username, theme) or await cards.create_card(username, theme)
         if "error" in result:
             raise cards.CardError(result["code"], result["error"])
@@ -191,13 +236,13 @@ async def generate_card(request: GenerateRequest):
 
 
 @app.get("/card/{username}")
-async def get_card(username: str, theme: str = "auto"):
+async def get_card(request: Request, username: str, theme: str = "auto"):
     try:
         path = os.path.join(cards.CARDS_DIR, cards.card_filename(username, theme))
     except cards.CardError:
         raise HTTPException(status_code=404, detail="Card not found")
     if not os.path.isfile(path):
-        problem = await rebuild_card(username, theme)
+        problem = await rebuild_card(request, username, theme)
         if problem:
             return problem
     return FileResponse(path, headers=CARD_HEADERS)

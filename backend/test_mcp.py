@@ -3,6 +3,7 @@
 Run everything:          python -m unittest
 Include the live checks: set RUN_LIVE_TESTS=1 first (uses GitHub and Gemini)
 """
+import asyncio
 import os
 import time
 import unittest
@@ -129,6 +130,43 @@ class Fetching(CardTestCase):
         self.assertNotIn("None", html)
 
 
+class SharedAllowance(CardTestCase):
+    """GitHub allows 60 requests an hour without a token, shared by everyone using the app."""
+
+    async def test_switching_themes_does_not_ask_github_again(self):
+        self.github_profile()
+        for theme in (None, *cards.THEMES):
+            await cards.create_card("octo", theme)
+        await cards.create_card("OCTO")
+        self.assertEqual(len(self.requests), 2)  # the profile and one page of repos
+
+    async def test_simultaneous_requests_share_one_lookup(self):
+        self.github_profile()
+        await asyncio.gather(*(cards.create_card("octo") for _ in range(8)))
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_old_profiles_are_fetched_again(self):
+        self.github_profile()
+        with mock.patch.object(cards, "PROFILE_TTL", 0):
+            await cards.create_card("octo")
+            await cards.create_card("octo")
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_failures_are_not_remembered(self):
+        self.github(lambda r: httpx.Response(500))
+        with self.assertRaises(cards.CardError):
+            await cards.create_card("octo")
+        self.github_profile()
+        self.assertEqual((await cards.create_card("octo"))["username"], "Octo")
+
+    async def test_remembered_profiles_are_capped(self):
+        self.github_profile()
+        with mock.patch.object(cards, "MAX_PROFILES", 3):
+            for i in range(5):
+                await cards.create_card(f"user{i}")
+        self.assertEqual(list(cards._profiles), ["user2", "user3", "user4"])
+
+
 class Analysis(unittest.TestCase):
     def test_skills_are_never_invented(self):
         self.assertEqual(cards.analyze({})["top_skills"], [])
@@ -230,7 +268,7 @@ class Tools(CardTestCase):
         self.assertEqual(await mcp_server.create_dev_card("octo", "designer"),
                          {"username": "Octo", "card_url": "/static/cards/octo.designer.html", "theme": "designer"})
         self.github(lambda r: httpx.Response(404))
-        self.assertEqual((await mcp_server.create_dev_card("octo"))["code"], "not_found")
+        self.assertEqual((await mcp_server.create_dev_card("ghost"))["code"], "not_found")
 
 
 @unittest.skipUnless(os.getenv("RUN_LIVE_TESTS") == "1", "set RUN_LIVE_TESTS=1 to use the network")

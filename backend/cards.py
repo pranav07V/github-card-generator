@@ -12,6 +12,7 @@ import time
 import uuid
 from collections import Counter
 from html import escape
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -23,6 +24,8 @@ CARDS_DIR = os.path.join(config.BASE_DIR, "static", "cards")
 GITHUB_API = "https://api.github.com"
 REPOS_PER_PAGE = 100
 MAX_REPO_PAGES = 5
+PROFILE_TTL = 600  # seconds to reuse a profile, so repeat cards cost no GitHub requests
+MAX_PROFILES = 500
 
 # Sent with every saved card. Cards need inline styles and remote avatars, never scripts.
 CARD_CSP = (
@@ -253,6 +256,25 @@ async def fetch_profile(raw_username: str) -> dict:
     }
 
 
+_profiles: dict[str, tuple[float, dict]] = {}  # lower-case username -> (fetched at, profile), oldest first
+_profile_locks = WeakValueDictionary()
+
+
+async def recent_profile(username: str) -> dict:
+    """fetch_profile, but reuse a recent answer and never ask twice at the same moment."""
+    key = username.lower()
+    lock = _profile_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        fetched_at, data = _profiles.get(key, (0.0, None))
+        if data is None or time.monotonic() - fetched_at >= PROFILE_TTL:
+            data = await fetch_profile(username)
+            _profiles.pop(key, None)
+            _profiles[key] = (time.monotonic(), data)
+            while len(_profiles) > MAX_PROFILES:
+                del _profiles[next(iter(_profiles))]
+        return data
+
+
 # --- Analyze ---------------------------------------------------------------
 
 def analyze(data: dict) -> dict:
@@ -420,7 +442,7 @@ async def create_card(raw_username: str, theme: str | None = None) -> dict:
     """Run the whole pipeline and describe the saved card."""
     username = normalize_username(raw_username)
     theme = normalize_theme(theme)
-    data = await fetch_profile(username)
+    data = await recent_profile(username)
     analysis = analyze(data)
     if theme:
         analysis["card_theme"] = theme
