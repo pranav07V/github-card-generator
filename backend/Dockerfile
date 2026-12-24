@@ -1,13 +1,13 @@
 FROM python:3.12-slim
 
 # Install uv for faster dependency management
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.12.17 /uv /uvx /bin/
 
 WORKDIR /app
 
-# Copy dependency list and install
-COPY requirements.txt .
-RUN uv pip install --system --no-cache -r requirements.txt
+# Install the exact versions the app was tested with
+COPY requirements.lock .
+RUN uv pip install --system --no-cache -r requirements.lock
 
 # Copy source code
 COPY . .
