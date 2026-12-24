@@ -24,6 +24,7 @@ CARDS_DIR = os.path.join(config.BASE_DIR, "static", "cards")
 GITHUB_API = "https://api.github.com"
 REPOS_PER_PAGE = 100
 MAX_REPO_PAGES = 5
+TOP_REPOS = 6
 PROFILE_TTL = 600  # seconds to reuse a profile, so repeat cards cost no GitHub requests
 MAX_PROFILES = 500
 
@@ -196,6 +197,17 @@ def _read_json(resp: httpx.Response, expected: type):
     return data
 
 
+async def _search_top_repos(client: httpx.AsyncClient, username: str) -> list[dict]:
+    """The account's own public repos with the most stars, or [] if GitHub's search is unavailable."""
+    try:
+        resp = await client.get(f"{GITHUB_API}/search/repositories", params={
+            "q": f"user:{username} is:public", "sort": "stars", "order": "desc", "per_page": TOP_REPOS})
+        return _dicts(_read_json(resp, dict).get("items"))
+    except (httpx.HTTPError, CardError) as exc:
+        log.warning("Repo search failed, using recently pushed repos: %r", exc)
+        return []
+
+
 async def fetch_profile(raw_username: str) -> dict:
     username = normalize_username(raw_username)
     headers = {"User-Agent": "GitHub-DevCard-Generator/1.0", "Accept": "application/vnd.github+json"}
@@ -222,6 +234,10 @@ async def fetch_profile(raw_username: str) -> dict:
                 for page in range(1, pages + 1)
             ))
             repos = [repo for r in responses for repo in _dicts(_read_json(r, list))]
+
+            # The pages above stop at the most recently pushed 500, which can miss the famous ones.
+            all_listed = _int(user.get("public_repos")) <= REPOS_PER_PAGE * MAX_REPO_PAGES
+            searched = [] if all_listed else await _search_top_repos(client, username)
     except httpx.TimeoutException:
         raise CardError("upstream", "GitHub took too long to respond. Try again.") from None
     except httpx.HTTPError as exc:
@@ -230,7 +246,7 @@ async def fetch_profile(raw_username: str) -> dict:
 
     # Forks are other people's work; only use them when there is nothing else.
     own = [r for r in repos if not r.get("fork")] or repos
-    top = sorted(own, key=lambda r: _int(r.get("stargazers_count")), reverse=True)[:6]
+    top = sorted(searched or own, key=lambda r: _int(r.get("stargazers_count")), reverse=True)[:TOP_REPOS]
     languages = Counter(r["language"] for r in own if r.get("language")).most_common(5)
     login = user.get("login") or username
 
@@ -252,6 +268,7 @@ async def fetch_profile(raw_username: str) -> dict:
                 "description": _text(r.get("description")),
             } for r in top
         ],
+        "top_repos_complete": bool(all_listed or searched),
         "most_used_languages": [lang for lang, _ in languages],
     }
 
@@ -309,7 +326,8 @@ def analyze(data: dict) -> dict:
         if stars > 1000:
             fun_fact = f"Their repo '{name}' has {stars:,} stars — serious street cred."
         elif stars:
-            fun_fact = f"Most-starred project: '{name}' with {stars:,} star{'s' if stars != 1 else ''}."
+            label = "Most-starred" if data.get("top_repos_complete", True) else "Popular"
+            fun_fact = f"{label} project: '{name}' with {stars:,} star{'s' if stars != 1 else ''}."
         else:
             fun_fact = f"Recently working on '{name}'."
     else:

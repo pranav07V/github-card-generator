@@ -104,7 +104,38 @@ class Fetching(CardTestCase):
     async def test_repo_requests_are_capped(self):
         self.github_profile(user(public_repos=50000), [])
         await cards.fetch_profile("octo")
-        self.assertEqual(len(self.requests), 1 + cards.MAX_REPO_PAGES)
+        self.assertEqual(len(self.requests), 1 + cards.MAX_REPO_PAGES + 1)  # and one search
+
+    def big_account(self):
+        busy = [repo(name=f"r{i}", stargazers_count=10) for i in range(500)]
+        return user(public_repos=501), busy + [repo(name="flagship", stargazers_count=900)]
+
+    async def test_most_starred_repo_is_found_beyond_the_repo_cap(self):
+        self.github_profile(*self.big_account())
+        data = await cards.fetch_profile("octo")
+        self.assertEqual(data["top_repos"][0]["name"], "flagship")
+        self.assertEqual(cards.analyze(data)["fun_fact"], "Most-starred project: 'flagship' with 900 stars.")
+        query = self.requests[-1].url.params
+        self.assertEqual((query["q"], query["sort"]), ("user:octo is:public", "stars"))
+
+    async def test_no_most_starred_claim_when_the_search_fails(self):
+        profile, repos = self.big_account()
+
+        def offline(request):
+            raise httpx.ConnectError("offline")
+        for search in (lambda r: httpx.Response(403, headers={"x-ratelimit-remaining": "0"}),
+                       lambda r: httpx.Response(422), lambda r: httpx.Response(200, json={"items": []}), offline):
+            def handler(request):
+                if request.url.path == "/search/repositories":
+                    return search(request)
+                if request.url.path.endswith("/repos"):
+                    page = int(request.url.params["page"])
+                    return httpx.Response(200, json=repos[(page - 1) * 100:page * 100])
+                return httpx.Response(200, json=profile)
+            self.github(handler)
+            data = await cards.fetch_profile("octo")
+            self.assertEqual(data["top_repos"][0]["name"], "r0")
+            self.assertEqual(cards.analyze(data)["fun_fact"], "Popular project: 'r0' with 10 stars.")
 
     async def test_no_repos_makes_no_repo_request(self):
         self.github_profile(user(public_repos=0), [])

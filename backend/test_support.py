@@ -50,6 +50,9 @@ class CardTestCase(unittest.IsolatedAsyncioTestCase):
         repos = [repo()] if repos is None else repos
 
         def handler(request):
+            if request.url.path == "/search/repositories":
+                own = [r for r in repos if not r["fork"]]
+                return httpx.Response(200, json={"items": sorted(own, key=lambda r: -(r["stargazers_count"] or 0))[:6]})
             if request.url.path.endswith("/repos"):
                 page = int(request.url.params["page"])
                 return httpx.Response(200, json=repos[(page - 1) * 100:page * 100])
