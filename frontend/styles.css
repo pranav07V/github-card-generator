@@ -6,7 +6,7 @@
     --text: #17211b;
     --muted: #55635a;
     --line: #cbd4cd;
-    --control: #7c8a81;
+    --control: #748279;
     --accent: #176b3a;
     --accent-hover: #11552d;
     --on-accent: #ffffff;
@@ -79,7 +79,7 @@ input[type="text"] {
     border: 1px solid var(--control);
     border-radius: 8px;
 }
-input[type="text"]::placeholder { color: var(--muted); opacity: 0.8; }
+input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
 input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px var(--error); }
 
 .hint, .error { margin: 8px 0 0; font-size: 0.875rem; }
@@ -95,13 +95,13 @@ input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px v
     margin: 0;
     padding: 0 12px;
     background: var(--surface);
-    border: 1px solid var(--line);
+    border: 1px solid var(--control);
     border-radius: 8px;
     font-size: 0.9375rem;
     font-weight: 400;
     cursor: pointer;
 }
-.themes label:hover { border-color: var(--control); }
+.themes label:hover { border-color: var(--text); }
 .themes label:has(:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
 .themes label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
 .themes input { position: absolute; opacity: 0; pointer-events: none; }
@@ -126,7 +126,7 @@ input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px v
     cursor: pointer;
 }
 .primary:hover { background: var(--accent-hover); }
-.primary[aria-disabled="true"] { opacity: 0.65; cursor: progress; }
+.primary[aria-disabled="true"] { opacity: 0.85; cursor: progress; }
 
 /* --- Preview --- */
 .stage { width: 100%; max-width: 420px; }
@@ -153,7 +153,7 @@ input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px v
     min-height: 44px;
     padding: 0 16px;
     background: var(--surface);
-    border: 1px solid var(--line);
+    border: 1px solid var(--control);
     border-radius: 8px;
     color: var(--text);
     font-size: 0.9375rem;
@@ -161,7 +161,7 @@ input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px v
     text-decoration: none;
     cursor: pointer;
 }
-.examples button:hover, .actions button:hover, .actions a:hover { border-color: var(--control); }
+.examples button:hover, .actions button:hover, .actions a:hover { border-color: var(--text); }
 
 /* Cards are light-scheme documents; matching that keeps the frame transparent in dark mode. */
 #card-frame { display: block; width: 100%; height: 480px; border: 0; color-scheme: light; }
